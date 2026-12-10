@@ -21,6 +21,7 @@ import {
   quiz_access_db,
   students_classes_db,
 } from '../db/schema.js';
+import { mergeJsonb } from './helper/mergeJsonb.js';
 
 type QuizInputData = InferInsertModel<typeof quizzes_db>;
 type QuizUpdateData = Partial<QuizInputData>;
@@ -96,6 +97,7 @@ export const UserQuizzesRepository = {
       maxAttempts: quizzes_db.max_attempts,
       status: quizzes_db.status,
       dueDate: quizzes_db.due_date,
+      misc: quizzes_db.misc,
     });
     return quiz ?? null;
   },
@@ -146,9 +148,13 @@ export const UserQuizzesRepository = {
     quizId: number,
     tx: QueryClient = db,
   ) {
+    const { misc, ...rest } = data;
     const [updated] = await tx
       .update(quizzes_db)
-      .set(data)
+      .set({
+        ...rest,
+        misc: misc ? mergeJsonb(quizzes_db.misc, misc) : undefined,
+      })
       .where(eq(quizzes_db.id, quizId))
       .returning();
     return updated ?? null;
