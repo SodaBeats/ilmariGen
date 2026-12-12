@@ -162,7 +162,7 @@ export function QuizForgeModal({
             }}
             className="mr-2"
           />
-          <span>Allow attempt review</span>
+          <span>Allow students to review attempt summary</span>
         </div>
       </div>
 

@@ -120,6 +120,7 @@ export const UserQuizzesRepository = {
         accessibility: quizzes_db.accessibility,
         questionCount: countDistinct(questions_db.id),
         attemptCount: countDistinct(quiz_attempts_db.user_id),
+        misc: quizzes_db.misc,
         // Aggregate class_id integers into a array of numbers
         classIds: sql<number[]>`
         COALESCE(
