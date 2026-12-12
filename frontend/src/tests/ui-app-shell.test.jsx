@@ -2,16 +2,20 @@ import { describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { AuthContext } from "../app/providers/AuthProvider";
+import { ThemeProvider } from "../app/providers/ThemeProvider";
 import { AppShell } from "../components/layout/AppShell.jsx";
 
-// AppShell renders TeacherTopbar, which needs router + auth context.
+// AppShell renders TeacherTopbar, which needs router + auth context, and
+// ThemeToggle, which needs the theme context.
 const renderShell = (props = {}, children = null) =>
   render(
-    <AuthContext.Provider value={{ logout: vi.fn() }}>
-      <MemoryRouter>
-        <AppShell {...props}>{children}</AppShell>
-      </MemoryRouter>
-    </AuthContext.Provider>,
+    <ThemeProvider>
+      <AuthContext.Provider value={{ logout: vi.fn() }}>
+        <MemoryRouter>
+          <AppShell {...props}>{children}</AppShell>
+        </MemoryRouter>
+      </AuthContext.Provider>
+    </ThemeProvider>,
   );
 
 const TABS = [

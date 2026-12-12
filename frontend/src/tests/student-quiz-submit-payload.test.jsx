@@ -10,6 +10,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import { StudentQuizPage } from "../features/student-quiz/pages/StudentQuizPage";
 import { AuthContext } from "../app/providers/AuthProvider";
+import { ThemeProvider } from "../app/providers/ThemeProvider";
 import { studentQuizApi } from "../features/student-quiz/api/studentQuiz.api";
 import {
   progressKey,
@@ -57,19 +58,21 @@ function renderStudentQuizPage() {
   };
 
   return render(
-    <AuthContext.Provider value={authValue}>
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={[`/student/quiz/${QUIZ_TOKEN}`]}>
-          <Routes>
-            <Route
-              path="/student/quiz/:quizToken"
-              element={<StudentQuizPage />}
-            />
-            <Route path="/student" element={<div>student home</div>} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>
-    </AuthContext.Provider>,
+    <ThemeProvider>
+      <AuthContext.Provider value={authValue}>
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter initialEntries={[`/student/quiz/${QUIZ_TOKEN}`]}>
+            <Routes>
+              <Route
+                path="/student/quiz/:quizToken"
+                element={<StudentQuizPage />}
+              />
+              <Route path="/student" element={<div>student home</div>} />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </AuthContext.Provider>
+    </ThemeProvider>,
   );
 }
 

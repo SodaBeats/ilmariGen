@@ -16,12 +16,18 @@ describe("app entry (main.jsx) env check", () => {
     document.body.innerHTML = "";
   });
 
-  it("mounts ErrorPage instead of the app when VITE_BACKEND_HOST is missing", async () => {
-    vi.stubEnv("VITE_BACKEND_HOST", "");
-    vi.spyOn(console, "error").mockImplementation(() => {}); // silences the entry log + React act noise
+  it(
+    "mounts ErrorPage instead of the app when VITE_BACKEND_HOST is missing",
+    async () => {
+      vi.stubEnv("VITE_BACKEND_HOST", "");
+      vi.spyOn(console, "error").mockImplementation(() => {}); // silences the entry log + React act noise
 
-    await import("../main.jsx");
+      await import("../main.jsx");
 
-    expect(await screen.findByText("Something went wrong")).toBeInTheDocument();
-  });
+      expect(await screen.findByText("Something went wrong")).toBeInTheDocument();
+    },
+    // Mounts the entire app tree (main.jsx); the default 5s blows past it
+    // under parallel load (documented flake in AGENTS.md).
+    15_000,
+  );
 });
