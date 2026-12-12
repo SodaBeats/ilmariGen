@@ -39,6 +39,25 @@ export const studentQuizApi = {
     };
   },
 
+  // Post-submission summary for the results page. STUB CONTRACT — the
+  // backend endpoint does not exist yet; when implemented it answers:
+  //   GET /api/student/quiz-access/:quizToken/summary
+  //   → { success: true, score: { earned, total }, summary: string | null }
+  async fetchSummary(quizToken) {
+    const data = await apiRequest(
+      `/api/student/quiz-access/${quizToken}/summary`,
+      {},
+      { fallbackMessage: "Failed to fetch summary" },
+    );
+
+    assertSuccess(data, "Failed to load summary");
+
+    return {
+      score: data.score,
+      summary: data.summary,
+    };
+  },
+
   submit(payload) {
     return apiRequest(
       "/api/student/quiz-submit",

@@ -13,3 +13,12 @@ export function useStudentQuiz(quizToken) {
     refetchOnReconnect: false,
   });
 }
+
+// Student results page: score + generated attempt remarks (stub endpoint).
+export function useStudentQuizSummary(quizToken) {
+  return useQuery({
+    queryKey: attemptKeys.summary(quizToken),
+    queryFn: () => studentQuizApi.fetchSummary(quizToken),
+    enabled: Boolean(quizToken),
+  });
+}
