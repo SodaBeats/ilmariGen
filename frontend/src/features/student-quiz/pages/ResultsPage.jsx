@@ -1,5 +1,10 @@
 import { useContext } from "react";
-import { Navigate, useLocation, useNavigate, useParams } from "react-router-dom";
+import {
+  Navigate,
+  useLocation,
+  useNavigate,
+  useParams,
+} from "react-router-dom";
 import toast from "react-hot-toast";
 import { AuthContext } from "../../../app/providers/AuthProvider";
 import { Button } from "../../../components/ui/Button";
@@ -52,7 +57,7 @@ export function ResultsPage() {
       <main className="flex flex-1 items-center justify-center p-4">
         {/* Simple square holding the grading, summary, and error states.
             Exactly one state renders — first matching branch wins. */}
-        <div className="w-full max-w-md aspect-square rounded-lg border border-muted/20 bg-specialsurface p-8 flex flex-col items-center justify-center gap-4 text-center overflow-y-auto">
+        <div className="w-full max-w-2xl aspect-[4/3] rounded-lg border border-muted/20 bg-specialsurface p-8 flex flex-col items-center gap-4 overflow-y-auto">
           {!data && error ? (
             /* nothing fetched yet and the request failed */
             <ErrorState
