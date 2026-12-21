@@ -174,6 +174,7 @@ export const UserQuizzesRepository = {
         maxAttempts: quizzes_db.max_attempts,
         status: quizzes_db.status,
         dueDate: quizzes_db.due_date,
+        misc: quizzes_db.misc,
         totalAttempts: count(quiz_attempts_db.id),
         totalTimeLimit: sql<number>`(
           SELECT COALESCE(SUM(${questions_db.time_limit}), 0)
