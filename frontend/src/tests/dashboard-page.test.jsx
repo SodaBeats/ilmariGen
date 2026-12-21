@@ -3,24 +3,28 @@ import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AuthContext } from "../app/providers/AuthProvider";
+import { ThemeProvider } from "../app/providers/ThemeProvider";
 import { DashboardPage } from "../features/dashboard/pages/DashboardPage";
 import { dashboardApi } from "../features/dashboard/api/dashboard.api.js";
 
-// DashboardPage renders TeacherTopbar (needs router + auth context) and the
-// stats query (needs a QueryClient).
+// DashboardPage renders TeacherTopbar (needs router + auth context, and
+// ThemeToggle needs the theme context) and the stats query (needs a
+// QueryClient).
 const renderPage = (path = "/teacher") =>
   render(
-    <QueryClientProvider
-      client={
-        new QueryClient({ defaultOptions: { queries: { retry: false } } })
-      }
-    >
-      <AuthContext.Provider value={{ logout: vi.fn() }}>
-        <MemoryRouter initialEntries={[path]}>
-          <DashboardPage />
-        </MemoryRouter>
-      </AuthContext.Provider>
-    </QueryClientProvider>,
+    <ThemeProvider>
+      <QueryClientProvider
+        client={
+          new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        }
+      >
+        <AuthContext.Provider value={{ logout: vi.fn() }}>
+          <MemoryRouter initialEntries={[path]}>
+            <DashboardPage />
+          </MemoryRouter>
+        </AuthContext.Provider>
+      </QueryClientProvider>
+    </ThemeProvider>,
   );
 
 beforeEach(() => {

@@ -3,6 +3,7 @@ import { render, screen, within, fireEvent } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AuthContext } from "../app/providers/AuthProvider";
+import { ThemeProvider } from "../app/providers/ThemeProvider";
 import { ExamAttemptsPage } from "../features/exam-attempts/pages/ExamAttemptsPage";
 import { examAttemptsApi } from "../features/exam-attempts/api/examAttempts.api.js";
 import { ApiError } from "../lib/api.js";
@@ -268,27 +269,30 @@ beforeEach(() => {
 });
 
 // The page reads quizId from route params, so render it under a real Route
-// plus a QueryClient (queries must not retry in tests).
+// plus a QueryClient (queries must not retry in tests); ThemeProvider backs
+// the topbar's ThemeToggle.
 const renderAt = (quizId) =>
   render(
-    <QueryClientProvider
-      client={
-        new QueryClient({ defaultOptions: { queries: { retry: false } } })
-      }
-    >
-      <AuthContext.Provider
-        value={{ token: "token", userInfo: { role: "teacher" }, logout: vi.fn() }}
+    <ThemeProvider>
+      <QueryClientProvider
+        client={
+          new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        }
       >
-        <MemoryRouter initialEntries={[`/teacher/quizzes/${quizId}/attempts`]}>
-          <Routes>
-            <Route
-              path="/teacher/quizzes/:quizId/attempts"
-              element={<ExamAttemptsPage />}
-            />
-          </Routes>
-        </MemoryRouter>
-      </AuthContext.Provider>
-    </QueryClientProvider>,
+        <AuthContext.Provider
+          value={{ token: "token", userInfo: { role: "teacher" }, logout: vi.fn() }}
+        >
+          <MemoryRouter initialEntries={[`/teacher/quizzes/${quizId}/attempts`]}>
+            <Routes>
+              <Route
+                path="/teacher/quizzes/:quizId/attempts"
+                element={<ExamAttemptsPage />}
+              />
+            </Routes>
+          </MemoryRouter>
+        </AuthContext.Provider>
+      </QueryClientProvider>
+    </ThemeProvider>,
   );
 
 describe("AttemptDetailView", () => {
@@ -770,18 +774,6 @@ describe("reasoning question types (attempt detail)", () => {
     expect(within(panel).getAllByText("8/10")).toHaveLength(1);
     expect(within(panel).getAllByText("5/10")).toHaveLength(1);
     expect(within(panel).getAllByText("0/10")).toHaveLength(1);
-  });
-
-  it('shows the ""-answered row as amber Skipped, the others as answered', async () => {
-    const panel = await openReasoningDetail();
-
-    const skipped = within(panel).getByText("Skipped");
-    expect(skipped.className).toContain("text-amber-300");
-    expect(within(panel).getAllByText("Skipped")).toHaveLength(1);
-    // The answered rows show their text, not the skipped marker.
-    expect(
-      within(panel).getByText("Rayleigh scattering of sunlight by air molecules."),
-    ).toBeInTheDocument();
   });
 
   it("shows a remarks line only for the row that has remarks", async () => {

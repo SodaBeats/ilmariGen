@@ -12,6 +12,7 @@ import {
   vector,
   primaryKey,
   date,
+  jsonb,
 } from 'drizzle-orm/pg-core';
 import { sql, relations } from 'drizzle-orm';
 
@@ -92,6 +93,7 @@ export const quizzes_db = pgTable(
     accessibility: text('accessibility', { enum: ['anyone', 'restricted'] })
       .default('anyone')
       .notNull(),
+    misc: jsonb('misc').default({ show_student_summary: false }).notNull(),
     status: text('status').notNull().default('draft'),
     due_date: timestamp('due_date', { withTimezone: true }).notNull(),
     created_at: timestamp('created_at').defaultNow().notNull(),

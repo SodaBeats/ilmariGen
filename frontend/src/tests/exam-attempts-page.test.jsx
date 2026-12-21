@@ -3,6 +3,7 @@ import { render, screen, fireEvent } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AuthContext } from "../app/providers/AuthProvider";
+import { ThemeProvider } from "../app/providers/ThemeProvider";
 import { ExamAttemptsPage } from "../features/exam-attempts/pages/ExamAttemptsPage";
 import { examAttemptsApi } from "../features/exam-attempts/api/examAttempts.api.js";
 import { ApiError } from "../lib/api.js";
@@ -23,27 +24,30 @@ vi.mock("../features/exam-attempts/api/examAttempts.api.js", () => ({
 }));
 
 // The page reads quizId from route params, so render it under a real Route
-// plus a QueryClient (queries must not retry in tests).
+// plus a QueryClient (queries must not retry in tests); ThemeProvider backs
+// the topbar's ThemeToggle.
 const renderAt = (quizId) =>
   render(
-    <QueryClientProvider
-      client={
-        new QueryClient({ defaultOptions: { queries: { retry: false } } })
-      }
-    >
-      <AuthContext.Provider
-        value={{ token: "token", userInfo: { role: "teacher" }, logout: vi.fn() }}
+    <ThemeProvider>
+      <QueryClientProvider
+        client={
+          new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        }
       >
-        <MemoryRouter initialEntries={[`/teacher/quizzes/${quizId}/attempts`]}>
-          <Routes>
-            <Route
-              path="/teacher/quizzes/:quizId/attempts"
-              element={<ExamAttemptsPage />}
-            />
-          </Routes>
-        </MemoryRouter>
-      </AuthContext.Provider>
-    </QueryClientProvider>,
+        <AuthContext.Provider
+          value={{ token: "token", userInfo: { role: "teacher" }, logout: vi.fn() }}
+        >
+          <MemoryRouter initialEntries={[`/teacher/quizzes/${quizId}/attempts`]}>
+            <Routes>
+              <Route
+                path="/teacher/quizzes/:quizId/attempts"
+                element={<ExamAttemptsPage />}
+              />
+            </Routes>
+          </MemoryRouter>
+        </AuthContext.Provider>
+      </QueryClientProvider>
+    </ThemeProvider>,
   );
 
 beforeEach(() => {

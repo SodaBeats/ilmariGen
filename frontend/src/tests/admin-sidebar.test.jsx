@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { AuthContext } from "../app/providers/AuthProvider";
+import { ThemeProvider } from "../app/providers/ThemeProvider";
 import { AdminSidebar } from "../features/admin/components/AdminSidebar";
 
 describe("AdminSidebar", () => {
@@ -9,11 +10,13 @@ describe("AdminSidebar", () => {
     const logout = vi.fn();
 
     render(
-      <AuthContext.Provider value={{ logout }}>
-        <MemoryRouter initialEntries={["/admin"]}>
-          <AdminSidebar />
-        </MemoryRouter>
-      </AuthContext.Provider>,
+      <ThemeProvider>
+        <AuthContext.Provider value={{ logout }}>
+          <MemoryRouter initialEntries={["/admin"]}>
+            <AdminSidebar />
+          </MemoryRouter>
+        </AuthContext.Provider>
+      </ThemeProvider>,
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Log out" }));

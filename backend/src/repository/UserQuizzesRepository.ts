@@ -21,6 +21,7 @@ import {
   quiz_access_db,
   students_classes_db,
 } from '../db/schema.js';
+import { mergeJsonb } from './helper/mergeJsonb.js';
 
 type QuizInputData = InferInsertModel<typeof quizzes_db>;
 type QuizUpdateData = Partial<QuizInputData>;
@@ -96,6 +97,7 @@ export const UserQuizzesRepository = {
       maxAttempts: quizzes_db.max_attempts,
       status: quizzes_db.status,
       dueDate: quizzes_db.due_date,
+      misc: quizzes_db.misc,
     });
     return quiz ?? null;
   },
@@ -118,6 +120,7 @@ export const UserQuizzesRepository = {
         accessibility: quizzes_db.accessibility,
         questionCount: countDistinct(questions_db.id),
         attemptCount: countDistinct(quiz_attempts_db.user_id),
+        misc: quizzes_db.misc,
         // Aggregate class_id integers into a array of numbers
         classIds: sql<number[]>`
         COALESCE(
@@ -146,9 +149,13 @@ export const UserQuizzesRepository = {
     quizId: number,
     tx: QueryClient = db,
   ) {
+    const { misc, ...rest } = data;
     const [updated] = await tx
       .update(quizzes_db)
-      .set(data)
+      .set({
+        ...rest,
+        misc: misc ? mergeJsonb(quizzes_db.misc, misc) : undefined,
+      })
       .where(eq(quizzes_db.id, quizId))
       .returning();
     return updated ?? null;
@@ -167,6 +174,7 @@ export const UserQuizzesRepository = {
         maxAttempts: quizzes_db.max_attempts,
         status: quizzes_db.status,
         dueDate: quizzes_db.due_date,
+        misc: quizzes_db.misc,
         totalAttempts: count(quiz_attempts_db.id),
         totalTimeLimit: sql<number>`(
           SELECT COALESCE(SUM(${questions_db.time_limit}), 0)
