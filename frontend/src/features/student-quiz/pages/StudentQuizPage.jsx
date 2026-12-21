@@ -163,9 +163,19 @@ export function StudentQuizPage() {
   );
 
   // src/pages/student/QuizAttempt.jsx (or wherever handleQuizSubmit lives)
-  const handleQuizSubmit = async () => {
+  // showResults: false keeps the old "just leave" behavior for the exit /
+  // logout warning paths — only the submit button and the timeout auto-submit
+  // relocate to the results page when the quiz has show_student_summary.
+  const handleQuizSubmit = async ({ showResults = true } = {}) => {
+    const wantsSummary =
+      showResults && quiz?.misc?.show_student_summary === true;
     markAttemptClosed(attemptId);
-    navigate("/student", { replace: true });
+    navigate(
+      wantsSummary ? `/student/results/${quizToken}` : "/student",
+      wantsSummary
+        ? { replace: true, state: { attemptId } }
+        : { replace: true },
+    );
     try {
       await submitQuizMutation.mutateAsync({
         questions,
@@ -228,7 +238,7 @@ export function StudentQuizPage() {
 
   const submitAndLogout = async () => {
     try {
-      await handleQuizSubmit();
+      await handleQuizSubmit({ showResults: false });
       await logout();
     } catch (err) {
       console.error(err);
@@ -273,7 +283,7 @@ export function StudentQuizPage() {
         setShowExitWarning={setShowExitWarning}
         onSubmitAndExit={() => {
           setShowExitWarning(false);
-          handleQuizSubmit();
+          handleQuizSubmit({ showResults: false });
         }}
         showLogoutWarning={showLogoutWarning}
         setShowLogoutWarning={setShowLogoutWarning}

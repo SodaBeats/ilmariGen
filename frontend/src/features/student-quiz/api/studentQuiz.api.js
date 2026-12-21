@@ -39,13 +39,15 @@ export const studentQuizApi = {
     };
   },
 
-  // Post-submission summary for the results page. STUB CONTRACT — the
-  // backend endpoint does not exist yet; when implemented it answers:
-  //   GET /api/student/quiz-access/:quizToken/summary
-  //   → { success: true, score: { earned, total }, summary: string | null }
-  async fetchSummary(quizToken) {
+  // Post-submission summary for the results page. Pollable contract —
+  //   GET /api/student/quiz-access/:quizToken/summary?attemptId=N
+  //   → { success: true, status, score: { earned, total } | null,
+  //      summary: string | null }
+  // status is 'in-progress' (grading still running → score/summary null),
+  // 'completed', or 'needs-review' (LLM grading failed, teacher must grade).
+  async fetchSummary(quizToken, attemptId) {
     const data = await apiRequest(
-      `/api/student/quiz-access/${quizToken}/summary`,
+      `/api/student/quiz-access/${quizToken}/summary?attemptId=${attemptId}`,
       {},
       { fallbackMessage: "Failed to fetch summary" },
     );
@@ -53,6 +55,7 @@ export const studentQuizApi = {
     assertSuccess(data, "Failed to load summary");
 
     return {
+      status: data.status,
       score: data.score,
       summary: data.summary,
     };

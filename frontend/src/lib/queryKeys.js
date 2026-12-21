@@ -50,7 +50,8 @@ export const attemptKeys = {
   all: ["attempts"],
   quiz: (token) => [...attemptKeys.all, "quiz", token],
   // Student results page: GET /api/student/quiz-access/:quizToken/summary
-  summary: (token) => [...attemptKeys.all, "summary", token],
+  // attemptId in the key: one cached summary per attempt (polling + retry)
+  summary: (token, attemptId) => [...attemptKeys.all, "summary", token, attemptId],
   // Exam attempts page: exam metadata + full attempt list share the "exam"
   // prefix so one invalidation refreshes both.
   examDetail: (quizId) => [...attemptKeys.all, "exam", quizId],
