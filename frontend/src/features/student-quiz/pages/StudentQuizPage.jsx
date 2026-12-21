@@ -167,6 +167,7 @@ export function StudentQuizPage() {
   // logout warning paths — only the submit button and the timeout auto-submit
   // relocate to the results page when the quiz has show_student_summary.
   const handleQuizSubmit = async ({ showResults = true } = {}) => {
+    toast.success("Attempt received!");
     const wantsSummary =
       showResults && quiz?.misc?.show_student_summary === true;
     markAttemptClosed(attemptId);
@@ -183,7 +184,6 @@ export function StudentQuizPage() {
         quiz,
         attemptId,
       });
-      toast.success("Attempt received!");
     } catch (error) {
       console.error(error);
       toast.error(
