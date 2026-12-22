@@ -8,7 +8,8 @@ import { userBasedRateLimiter } from '../middlewares/userBasedRateLimiter.middle
 import { QuestionsRepository } from '../repository/QuestionsRepository.js';
 import { DocumentChunksRepo } from '../repository/DocumentChunksRepo.js';
 import { UserQuizzesRepository } from '../repository/UserQuizzesRepository.js';
-import { textUtilities } from '../utils/textUtilities.util.js';
+import { shuffle } from '../utils/mcqShuffle.util.js';
+import type { mcq } from '../utils/mcqShuffle.util.js';
 import { rulesetProvider } from '../utils/rulesetProvider.util.js';
 import { rejectIfQuizLocked } from '../utils/quizLock.util.js';
 import { chatCompletion, AiHttpError } from '../lib/aiClient.js';
@@ -21,6 +22,15 @@ import {
 } from '../services/tokenBudget.service.js';
 import { TokenUsageRepo } from '../repository/TokenUsageRepo.js';
 import { schemaProvider } from '../utils/schemaProvider.util.js';
+
+interface finalMcq {
+  question_text: string;
+  option_a?: string;
+  option_b?: string;
+  option_c?: string;
+  option_d?: string;
+  correct_answer: string;
+}
 
 //establish router
 const router = express.Router();
@@ -103,6 +113,7 @@ router.post('/generate', userBasedRateLimiter(5, 1), async (req, res, next) => {
   let parsedQuestions;
   let contextString: string;
   let contextStringEstimate: number = 0;
+  let shuffled: finalMcq[] = [];
 
   // Validate
   if (Number.isNaN(quizId))
@@ -277,7 +288,33 @@ router.post('/generate', userBasedRateLimiter(5, 1), async (req, res, next) => {
         message: 'The LLM returned an unexpected format',
       });
     }
-    const questionsArrayToInsert = parsedQuestions.data.questions.map((q) => {
+
+    // shuffler
+    if (questionType === 'multiple-choice') {
+      const multipleChoiceQuestions = parsedQuestions.data.questions;
+      const hasMultipleChoiceShape = multipleChoiceQuestions.every(
+        (question) =>
+          'correct_answer_text' in question &&
+          typeof question.correct_answer_text === 'string' &&
+          typeof (question as Record<string, unknown>).option_a === 'string' &&
+          typeof (question as Record<string, unknown>).option_b === 'string' &&
+          typeof (question as Record<string, unknown>).option_c === 'string' &&
+          typeof (question as Record<string, unknown>).option_d === 'string',
+      );
+      if (!hasMultipleChoiceShape) {
+        return res.status(500).json({
+          success: false,
+          message: 'The LLM returned an unexpected format. Please try again',
+        });
+      }
+      shuffled = shuffle(multipleChoiceQuestions as mcq[]);
+    }
+
+    const questionsArrayToInsert = (
+      questionType === 'multiple-choice'
+        ? shuffled
+        : parsedQuestions.data.questions
+    ).map((q) => {
       return {
         ...q,
         question_type: questionType,
