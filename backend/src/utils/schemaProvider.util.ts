@@ -8,10 +8,11 @@ const multipleChoiceSchema = z
       .array(
         z.object({
           question_text: z.string(),
-          option_a: z.string().nullable(),
-          option_b: z.string().nullable(),
-          option_c: z.string().nullable(),
-          option_d: z.string().nullable(),
+          correct_answer_text: z.string(),
+          option_a: z.string(),
+          option_b: z.string(),
+          option_c: z.string(),
+          option_d: z.string(),
           correct_answer: z.enum(['a', 'A', 'b', 'B', 'c', 'C', 'd', 'D']),
         }),
       )
