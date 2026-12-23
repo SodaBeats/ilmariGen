@@ -1,5 +1,5 @@
 import type { InferInsertModel } from 'drizzle-orm';
-import { eq, and, asc, desc, countDistinct } from 'drizzle-orm';
+import { eq, and, asc, desc, countDistinct, ilike } from 'drizzle-orm';
 import { db, type QueryClient } from '../db/db.js';
 import { uploaded_files } from '../db/schema.js';
 
@@ -20,6 +20,9 @@ export const UploadedFilesRepository = {
     userId: number,
     limit: number = 0,
     offset: number = 0,
+    search?: string,
+    type?: string,
+    sort?: string,
   ) {
     return await db
       .select({
@@ -32,8 +35,18 @@ export const UploadedFilesRepository = {
         createdAt: uploaded_files.created_at,
       })
       .from(uploaded_files)
-      .where(eq(uploaded_files.user_id, userId))
-      .orderBy(desc(uploaded_files.created_at))
+      .where(
+        and(
+          eq(uploaded_files.user_id, userId),
+          search ? ilike(uploaded_files.filename, `%${search}%`) : undefined,
+          type ? ilike(uploaded_files.filename, `%.${type}`) : undefined,
+        ),
+      )
+      .orderBy(
+        sort === 'oldest'
+          ? asc(uploaded_files.created_at)
+          : desc(uploaded_files.created_at),
+      )
       .limit(limit)
       .offset(offset);
   },
