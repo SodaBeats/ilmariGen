@@ -76,7 +76,7 @@ router.post(
 );
 
 // ROUTER FOR GETTING ALL QUIZ RELATED TO USER ----------------------------------------
-router.get('/', userBasedRateLimiter(5, 5), async (req, res, next) => {
+router.get('/', userBasedRateLimiter(5, 50), async (req, res, next) => {
   const limit = Number(req.query.limit) || 20;
   const offset = Number(req.query.offset) || 0;
   const MAX_LIMIT = 20;
