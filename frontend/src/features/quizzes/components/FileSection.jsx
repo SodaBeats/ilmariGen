@@ -2,6 +2,11 @@ import { useState } from "react";
 import { FileModal } from "./FileModal";
 import { Spinner } from "../../../components/ui/Spinner";
 import { ScrollingText } from "../../../components/ui/ScrollingText";
+import { useDebounce } from "../../../hooks/useDebounce";
+
+// Every close path lands here, so the modal always reopens at defaults
+// (empty search, all types, newest first, page 0).
+const DEFAULT_FILTERS = { search: "", type: "", sort: "newest" };
 
 export function FileSection({
   uploadedFiles,
@@ -13,6 +18,11 @@ export function FileSection({
 }) {
   const [showFileModal, setShowFileModal] = useState(false);
   const [filePage, setFilePage] = useState(0);
+  // Raw filter state drives the inputs; the query runs on `queryFilters`
+  // below (search debounced 400 ms so typing can't trip the 5 req/10 s
+  // rate limiter on GET /api/documents).
+  const [filters, setFilters] = useState(DEFAULT_FILTERS);
+  const debouncedSearch = useDebounce(filters.search);
 
   const openFileModal = async () => {
     setShowFileModal(true);
@@ -21,6 +31,29 @@ export function FileSection({
   const closeFileModal = () => {
     setShowFileModal(false);
     setFilePage(0);
+    setFilters(DEFAULT_FILTERS);
+  };
+
+  // Any filter change starts the list over at page 0.
+  const applyFilter = (patch) => {
+    setFilters((prev) => ({ ...prev, ...patch }));
+    setFilePage(0);
+  };
+
+  const clearFilters = () => {
+    setFilters(DEFAULT_FILTERS);
+    setFilePage(0);
+  };
+
+  // An empty input means "no search" immediately rather than after the
+  // debounce — that way a close/clear (which resets `filters.search` to "")
+  // never fires a request with the previous term during the hook's settling
+  // tick; the debounced value only lags while the user is actually typing.
+  const appliedSearch = filters.search.trim() ? debouncedSearch.trim() : "";
+  const queryFilters = {
+    search: appliedSearch,
+    type: filters.type,
+    sort: filters.sort,
   };
 
   const fetchMoreDocuments = () => {
@@ -37,12 +70,12 @@ export function FileSection({
     const file = event.target.files[0];
     if (file) {
       handleFileUpload(file);
-      setShowFileModal(false);
+      closeFileModal();
     }
   };
 
   const handleSelectDocument = async (doc) => {
-    setShowFileModal(false);
+    closeFileModal();
     setSelectedFileId(doc.id);
     setUploadedFiles((prev) =>
       prev.some((file) => file.id === doc.id)
@@ -148,6 +181,12 @@ export function FileSection({
           isUploading={isUploading}
           selectedFileId={selectedFileId}
           page={filePage}
+          filters={filters}
+          queryFilters={queryFilters}
+          onSearchChange={(value) => applyFilter({ search: value })}
+          onTypeChange={(value) => applyFilter({ type: value })}
+          onSortChange={(value) => applyFilter({ sort: value })}
+          onClearFilters={clearFilters}
         />
       )}
     </>
