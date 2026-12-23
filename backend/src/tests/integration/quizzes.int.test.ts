@@ -9,7 +9,7 @@
 //   PATCH  /api/student/quiz-submit             — student submits quiz
 
 import request from 'supertest';
-import { eq, and } from 'drizzle-orm';
+import { eq, and, inArray } from 'drizzle-orm';
 import { db, pool } from '../../db/db.js';
 import app from '../../server.js';
 import {
@@ -216,6 +216,308 @@ describe('GET /api/quizzes', () => {
   it('401 — rejects unauthenticated request', async () => {
     const res = await request(app).get('/api/quizzes');
     expect(res.status).toBe(401);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// GET /api/quizzes — search / status / access / sort filters
+//
+// Fixtures carry a unique `ZFilter` title prefix so every exact-set and
+// exact-order assertion is scoped: other test files (and earlier describes
+// in this one) leave their own quizzes behind for the same teacher.
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('GET /api/quizzes — filters', () => {
+  const ALPHA = 'ZFilter Alpha';
+  const BETA = 'ZFilter Beta';
+  const GAMMA = 'ZFilter Gamma';
+  const DELTA = 'ZFilter Delta';
+
+  // Alpha alone; Beta+Delta share a timestamp to exercise the id tie-break.
+  const CREATED = {
+    alpha: new Date('2026-01-01T00:00:00.000Z'),
+    tie: new Date('2026-01-02T00:00:00.000Z'),
+    gamma: new Date('2026-01-03T00:00:00.000Z'),
+  };
+
+  let classAId: number;
+  let classBId: number;
+  let alphaId: number;
+  let betaId: number;
+  let gammaId: number;
+  let deltaId: number;
+
+  const seedQuiz = async (values: {
+    quiz_title: string;
+    quiz_description?: string;
+    status: string;
+    accessibility?: 'anyone' | 'restricted';
+    created_at: Date;
+  }) => {
+    const [quiz] = await db
+      .insert(quizzes_db)
+      .values({
+        user_id: teacherId,
+        quiz_description: '',
+        share_token: generateShareToken(),
+        due_date: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+        ...values,
+      })
+      .returning({ id: quizzes_db.id });
+    if (!quiz) throw new Error(`Failed to seed filter fixture ${values.quiz_title}`);
+    return quiz.id;
+  };
+
+  const titlesOf = (res: request.Response) =>
+    res.body.userQuizzes.map((q: { quizTitle: string }) => q.quizTitle);
+
+  beforeAll(async () => {
+    const [classA, classB] = await db
+      .insert(classes_db)
+      .values([
+        {
+          teacher_id: teacherId,
+          class_name: 'ZFilter Class A',
+          class_subject: 'Testing',
+        },
+        {
+          teacher_id: teacherId,
+          class_name: 'ZFilter Class B',
+          class_subject: 'Testing',
+        },
+      ])
+      .returning({ id: classes_db.id });
+    if (!classA || !classB) throw new Error('Failed to seed filter classes');
+    classAId = classA.id;
+    classBId = classB.id;
+
+    // published + restricted to class A; 'needleword' lives only in the
+    // description, to prove search reads titles only.
+    alphaId = await seedQuiz({
+      quiz_title: ALPHA,
+      quiz_description: 'needleword appears here and nowhere in any title',
+      status: 'published',
+      accessibility: 'restricted',
+      created_at: CREATED.alpha,
+    });
+    betaId = await seedQuiz({
+      quiz_title: BETA,
+      status: 'draft',
+      accessibility: 'restricted',
+      created_at: CREATED.tie,
+    });
+    // open quiz: no quiz_access rows at all
+    gammaId = await seedQuiz({
+      quiz_title: GAMMA,
+      status: 'published',
+      accessibility: 'anyone',
+      created_at: CREATED.gamma,
+    });
+    // restricted to BOTH classes, same timestamp as Beta (higher id)
+    deltaId = await seedQuiz({
+      quiz_title: DELTA,
+      status: 'published',
+      accessibility: 'restricted',
+      created_at: CREATED.tie,
+    });
+
+    await db.insert(quiz_access_db).values([
+      { quiz_id: alphaId, class_id: classAId },
+      { quiz_id: betaId, class_id: classBId },
+      { quiz_id: deltaId, class_id: classAId },
+      { quiz_id: deltaId, class_id: classBId },
+    ]);
+  });
+
+  afterAll(async () => {
+    // quiz_access_db rows cascade off the quizzes; classes have no students.
+    await db
+      .delete(quizzes_db)
+      .where(inArray(quizzes_db.id, [alphaId, betaId, gammaId, deltaId]));
+    await db
+      .delete(classes_db)
+      .where(inArray(classes_db.id, [classAId, classBId]));
+  });
+
+  it('200 — no filter params returns the unfiltered list', async () => {
+    const res = await request(app)
+      .get('/api/quizzes')
+      .set(authHeader(teacherToken));
+
+    expect(res.status).toBe(200);
+    // All four fixtures present with no search/status/access/sort applied…
+    const titles = titlesOf(res);
+    for (const title of [ALPHA, BETA, GAMMA, DELTA]) {
+      expect(titles).toContain(title);
+    }
+    expect(res.body.totalQuizzes).toBeGreaterThanOrEqual(4);
+  });
+
+  it('200 — search matches titles only and is trimmed', async () => {
+    // 'needleword' exists in Alpha's description but in no title
+    const descOnly = await request(app)
+      .get('/api/quizzes?search=needleword')
+      .set(authHeader(teacherToken));
+    expect(descOnly.status).toBe(200);
+    expect(descOnly.body.userQuizzes).toEqual([]);
+    expect(descOnly.body.totalQuizzes).toBe(0);
+
+    const scoped = await request(app)
+      .get('/api/quizzes?search=%20%20ZFilter%20%20')
+      .set(authHeader(teacherToken));
+    expect(scoped.status).toBe(200);
+    expect(titlesOf(scoped).sort()).toEqual([ALPHA, BETA, GAMMA, DELTA].sort());
+    expect(scoped.body.totalQuizzes).toBe(4);
+  });
+
+  it('200 — whitespace-only search behaves as no search', async () => {
+    const unfiltered = await request(app)
+      .get('/api/quizzes')
+      .set(authHeader(teacherToken));
+    const blank = await request(app)
+      .get('/api/quizzes?search=%20%20%20')
+      .set(authHeader(teacherToken));
+
+    expect(blank.status).toBe(200);
+    expect(blank.body.totalQuizzes).toBe(unfiltered.body.totalQuizzes);
+  });
+
+  it('200 — status filter narrows to published or draft', async () => {
+    const published = await request(app)
+      .get('/api/quizzes?search=ZFilter&status=published')
+      .set(authHeader(teacherToken));
+    expect(published.status).toBe(200);
+    expect(titlesOf(published).sort()).toEqual([ALPHA, GAMMA, DELTA].sort());
+    expect(published.body.totalQuizzes).toBe(3);
+
+    const draft = await request(app)
+      .get('/api/quizzes?search=ZFilter&status=draft')
+      .set(authHeader(teacherToken));
+    expect(draft.status).toBe(200);
+    expect(titlesOf(draft)).toEqual([BETA]);
+    expect(draft.body.totalQuizzes).toBe(1);
+  });
+
+  it('200 — access filter matches any selected class, restricted only', async () => {
+    const onlyA = await request(app)
+      .get(`/api/quizzes?search=ZFilter&access=${classAId}`)
+      .set(authHeader(teacherToken));
+    expect(onlyA.status).toBe(200);
+    // Alpha (A) + Delta (A+B); Beta is B-only, Gamma is open
+    expect(titlesOf(onlyA).sort()).toEqual([ALPHA, DELTA].sort());
+    expect(onlyA.body.totalQuizzes).toBe(2);
+
+    const onlyB = await request(app)
+      .get(`/api/quizzes?search=ZFilter&access=${classBId}`)
+      .set(authHeader(teacherToken));
+    expect(onlyB.status).toBe(200);
+    expect(titlesOf(onlyB).sort()).toEqual([BETA, DELTA].sort());
+    expect(onlyB.body.totalQuizzes).toBe(2);
+
+    // OR across both selected classes: every restricted quiz, still no open one
+    const both = await request(app)
+      .get(`/api/quizzes?search=ZFilter&access=${classAId},${classBId}`)
+      .set(authHeader(teacherToken));
+    expect(both.status).toBe(200);
+    expect(titlesOf(both).sort()).toEqual([ALPHA, BETA, DELTA].sort());
+    expect(both.body.totalQuizzes).toBe(3);
+    expect(titlesOf(both)).not.toContain(GAMMA);
+  });
+
+  it('200 — access filter does not truncate the reported classIds', async () => {
+    // Delta matches via class A, but its aggregated classIds must still list
+    // BOTH allowed classes (the filter is an EXISTS, not a join).
+    const res = await request(app)
+      .get(`/api/quizzes?search=ZFilter&access=${classAId}`)
+      .set(authHeader(teacherToken));
+
+    const delta = res.body.userQuizzes.find(
+      (q: { quizTitle: string }) => q.quizTitle === DELTA,
+    );
+    expect(delta).toBeDefined();
+    expect([...delta.classIds].sort((a: number, b: number) => a - b)).toEqual(
+      [classAId, classBId].sort((a, b) => a - b),
+    );
+  });
+
+  it('200 — open quizzes are listed when no access filter is given', async () => {
+    const res = await request(app)
+      .get('/api/quizzes?search=ZFilter')
+      .set(authHeader(teacherToken));
+
+    expect(res.status).toBe(200);
+    expect(titlesOf(res)).toContain(GAMMA);
+    expect(res.body.totalQuizzes).toBe(4);
+  });
+
+  it('200 — sort orders by created_at with an id tie-break', async () => {
+    const oldest = await request(app)
+      .get('/api/quizzes?search=ZFilter&sort=oldest')
+      .set(authHeader(teacherToken));
+    expect(oldest.status).toBe(200);
+    // created_at asc; Beta/Delta tie → lower id first
+    expect(titlesOf(oldest)).toEqual([ALPHA, BETA, DELTA, GAMMA]);
+
+    const newest = await request(app)
+      .get('/api/quizzes?search=ZFilter&sort=newest')
+      .set(authHeader(teacherToken));
+    expect(newest.status).toBe(200);
+    // created_at desc; Beta/Delta tie → higher id first
+    expect(titlesOf(newest)).toEqual([GAMMA, DELTA, BETA, ALPHA]);
+
+    // default = newest
+    const unsorted = await request(app)
+      .get('/api/quizzes?search=ZFilter')
+      .set(authHeader(teacherToken));
+    expect(titlesOf(unsorted)).toEqual(titlesOf(newest));
+  });
+
+  it('200 — combined filters all apply at once', async () => {
+    const res = await request(app)
+      .get(
+        `/api/quizzes?search=ZFilter&status=published&access=${classAId}&sort=oldest`,
+      )
+      .set(authHeader(teacherToken));
+
+    expect(res.status).toBe(200);
+    // published ∩ has class A ∩ oldest → Alpha then Delta (created_at order)
+    expect(titlesOf(res)).toEqual([ALPHA, DELTA]);
+    expect(res.body.totalQuizzes).toBe(2);
+  });
+
+  it('400 — rejects invalid filter values', async () => {
+    const badQueries = [
+      'status=archived',
+      'status=',
+      'sort=ascending',
+      'sort=',
+      'access=abc',
+      'access=1.5',
+      'access=-1',
+      'access=1,,2',
+      'access=1&access=2', // repeated param arrives as an array
+    ];
+
+    for (const qs of badQueries) {
+      const res = await request(app)
+        .get(`/api/quizzes?${qs}`)
+        .set(authHeader(teacherToken));
+      expect(res.status).toBe(400);
+      expect(res.body.success).toBe(false);
+    }
+  });
+
+  it('200 — an empty access param is treated as absent', async () => {
+    const unfiltered = await request(app)
+      .get('/api/quizzes?search=ZFilter')
+      .set(authHeader(teacherToken));
+    const emptyAccess = await request(app)
+      .get('/api/quizzes?search=ZFilter&access=')
+      .set(authHeader(teacherToken));
+
+    expect(emptyAccess.status).toBe(200);
+    expect(titlesOf(emptyAccess)).toEqual(titlesOf(unfiltered));
+    expect(emptyAccess.body.totalQuizzes).toBe(unfiltered.body.totalQuizzes);
   });
 });
 
