@@ -32,7 +32,9 @@ export const TEST_TABLES = [
   'users',
   'refresh_tokens',
   'quizzes_db',
-  'quiz_questions_db',
+  // 'quiz_questions_db' was dropped from schema.js in 2f40027 — never list
+  // a table here that drizzle-kit push would have removed, or TRUNCATE fails
+  // in globalSetup (seen 2026-12-23: whole int suite died before test 1).
   'quiz_attempts_db',
   'attempt_answers_db',
   'document_chunks_db',
