@@ -9,7 +9,10 @@ export const quizKeys = {
   // Every quiz-list cache (unpaginated + each page) shares this prefix.
   lists: ["quizzes", "list"],
   // list() = GET /api/quizzes (unpaginated)
-  // list({ page }) = GET /api/quizzes?limit=&offset= (paginated)
+  // list({ page, ...filters }) = GET /api/quizzes?limit=&offset=&filters… —
+  // the sidebar's filters live IN the key (documents-list pattern), so each
+  // filter combo is its own cache entry and one `quizKeys.lists` invalidation
+  // still clears all of them; the quiz picker modal passes no filters.
   list: (params = null) => [...quizKeys.lists, params],
   detail: (id) => [...quizKeys.all, "detail", id],
   // ONE key for GET /api/quizzes/questions?quizId=… (was queryQuestions + quizQuestions)
