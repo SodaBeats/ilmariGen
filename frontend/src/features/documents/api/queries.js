@@ -4,10 +4,12 @@ import { useQuery } from "@tanstack/react-query";
 import { docKeys } from "../../../lib/queryKeys.js";
 import { documentsApi } from "./documents.api.js";
 
-export function useDocuments(page = 0) {
+// filters = { search, type, sort } (see DocumentFilters). The key hashes
+// structurally, so callers may pass a fresh object literal each render.
+export function useDocuments(page = 0, filters = {}) {
   return useQuery({
-    queryKey: docKeys.list(page),
-    queryFn: () => documentsApi.list(page),
+    queryKey: docKeys.list({ page, ...filters }),
+    queryFn: () => documentsApi.list(page, filters),
   });
 }
 

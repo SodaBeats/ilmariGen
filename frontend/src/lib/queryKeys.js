@@ -31,9 +31,11 @@ export const classKeys = {
 
 export const docKeys = {
   all: ["documents"],
-  // list(page) = paginated document picker; the content sources dropdown
-  // reads the whole list under allList.
-  list: (page = 0) => [...docKeys.all, "list", page],
+  // list({ page, search, type, sort }) = paginated document picker with its
+  // filters in the key, so each filter combo is its own cache entry and one
+  // `docKeys.all` invalidation still clears all of them; the content sources
+  // dropdown reads the whole list under allList.
+  list: (params = null) => [...docKeys.all, "list", params],
   allList: ["documents", "list", "all"],
   content: (id) => [...docKeys.all, "content", id],
   download: (id) => [...docKeys.all, "download", id],
