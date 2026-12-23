@@ -25,6 +25,11 @@ router.get('/', userBasedRateLimiter(5, 10), async (req, res, next) => {
   const offset = req.query.offset === undefined ? 0 : Number(req.query.offset);
   const MAX_LIMIT = 100;
 
+  const search =
+    typeof req.query.search === 'string' ? req.query.search : undefined;
+  const type = typeof req.query.type === 'string' ? req.query.type : undefined;
+  const sort = typeof req.query.sort === 'string' ? req.query.sort : undefined;
+
   if (
     !Number.isInteger(limit) ||
     !Number.isInteger(offset) ||
@@ -43,6 +48,9 @@ router.get('/', userBasedRateLimiter(5, 10), async (req, res, next) => {
       req.user.id,
       limit,
       offset,
+      search,
+      type,
+      sort,
     );
     const totalDocuments = await UploadedFilesRepository.countDocumentsOwned(
       req.user.id,
