@@ -11,9 +11,7 @@ describe("documents.api — list query params", () => {
   let fetchMock;
 
   beforeEach(() => {
-    fetchMock = vi
-      .fn()
-      .mockResolvedValue(jsonResponse(200, EMPTY_PAGE));
+    fetchMock = vi.fn().mockResolvedValue(jsonResponse(200, EMPTY_PAGE));
     vi.stubGlobal("fetch", fetchMock);
     configureApiClient({
       getAccessToken: () => "test-token",
@@ -40,7 +38,7 @@ describe("documents.api — list query params", () => {
     await documentsApi.list();
 
     const params = sentParams();
-    expect(params.get("limit")).toBe("5");
+    expect(params.get("limit")).toBe("7");
     expect(params.get("offset")).toBe("0");
     expect(params.has("search")).toBe(false);
     expect(params.has("type")).toBe(false);
@@ -64,12 +62,12 @@ describe("documents.api — list query params", () => {
     expect(params.get("sort")).toBe("oldest");
   });
 
-  it("maps page to offset in pages of 5", async () => {
+  it("maps page to offset in pages of 7", async () => {
     await documentsApi.list(2, { search: "bio" });
 
     const params = sentParams();
-    expect(params.get("offset")).toBe("10");
-    expect(params.get("limit")).toBe("5");
+    expect(params.get("limit")).toBe("7");
+    expect(params.get("offset")).toBe("14");
     expect(params.get("search")).toBe("bio");
   });
 });

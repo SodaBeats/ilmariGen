@@ -8,15 +8,20 @@ import {
   parseApiBody,
 } from "../../../lib/api.js";
 
+// One page of the document picker. Exported so FileModal's pagination
+// controls (visibility gate + Next-button math) use the same number the
+// request does — they used to hard-code 5 in two places and drift.
+export const DOCUMENTS_PAGE_SIZE = 7;
+
 export const documentsApi = {
   // list(page, { search, type, sort }) — the picker's filters. Empty/blank
   // values are omitted so an unfiltered call sends exactly the old URL
-  // (?limit=5&offset=0); `search` arrives pre-debounced and is trimmed here
-  // so "bio " and "bio" share one cache entry.
+  // shape (?limit=10&offset=0); `search` arrives pre-debounced and is trimmed
+  // here so "bio " and "bio" share one cache entry.
   list(page = 0, filters = {}) {
     const params = new URLSearchParams();
-    params.set("limit", String(5));
-    params.set("offset", String(page * 5));
+    params.set("limit", String(DOCUMENTS_PAGE_SIZE));
+    params.set("offset", String(page * DOCUMENTS_PAGE_SIZE));
 
     const search = (filters.search || "").trim();
     if (search) params.set("search", search);

@@ -1,5 +1,6 @@
 // src/features/quizzes/components/FileModal.jsx
 import { useDocuments } from "../../documents/api/queries.js";
+import { DOCUMENTS_PAGE_SIZE } from "../../documents/api/documents.api.js";
 import { Modal } from "../../../components/ui/Modal";
 import { EmptyState } from "../../../components/ui/EmptyState";
 import { ErrorState } from "../../../components/ui/ErrorState";
@@ -151,7 +152,7 @@ export function FileModal({
             <div
               key={doc.id}
               onClick={() => handleSelectDocument(doc)}
-              className={`p-3 rounded-md cursor-pointer transition-all truncate ${
+              className={`p-1.5 rounded-md text-xs cursor-pointer transition-all truncate ${
                 selectedFileId === doc.id
                   ? "bg-accent text-inkondark font-semibold "
                   : "hover:bg-muted/20 text-inkondark border border-muted/20"
@@ -176,7 +177,7 @@ export function FileModal({
       {/* Pagination Controls. `totalDocuments` is the UNFILTERED count, so a
           filtered page can hold fewer than a full page of rows while the
           total still says there's more — a short page means the end. */}
-      {totalDocuments > 5 && (
+      {totalDocuments > DOCUMENTS_PAGE_SIZE && (
         <div className="flex items-center justify-center gap-4 mb-4 pt-4">
           <button
             onClick={fetchPreviousDocuments}
@@ -189,7 +190,10 @@ export function FileModal({
           <span className="text-muted text-sm">Page {page + 1}</span>
           <button
             onClick={fetchMoreDocuments}
-            disabled={rows < 5 || page * 5 + rows >= totalDocuments}
+            disabled={
+              rows < DOCUMENTS_PAGE_SIZE ||
+              page * DOCUMENTS_PAGE_SIZE + rows >= totalDocuments
+            }
             className="btn-secondary py-2"
             title="Next page"
           >
