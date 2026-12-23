@@ -20,7 +20,7 @@ function asciiFilename(name: string): string {
   return name.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
 }
 
-router.get('/', userBasedRateLimiter(5, 10), async (req, res, next) => {
+router.get('/', userBasedRateLimiter(5, 50), async (req, res, next) => {
   const limit = req.query.limit === undefined ? 20 : Number(req.query.limit);
   const offset = req.query.offset === undefined ? 0 : Number(req.query.offset);
   const MAX_LIMIT = 100;
