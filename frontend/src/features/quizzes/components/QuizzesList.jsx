@@ -4,6 +4,7 @@ import { useNavigate } from "react-router-dom";
 import { Spinner } from "../../../components/ui/Spinner";
 import { EmptyState } from "../../../components/ui/EmptyState";
 import { ScrollingText } from "../../../components/ui/ScrollingText";
+import { QuizListFilters } from "./QuizListFilters";
 
 // Must match listPaged's hardcoded limit/offset math in quizzes.api.js
 // (components may not import that file — see queries.js header).
@@ -23,6 +24,16 @@ export function QuizzesList({
   searchValue = "",
   filtersActive = false,
   onSearchChange,
+  status = "",
+  access = [],
+  sort = "newest",
+  onStatusChange,
+  onAccessChange,
+  onSortChange,
+  onClearFilters,
+  userClasses,
+  isFetchingClasses,
+  classFetchError,
 }) {
   const navigate = useNavigate();
 
@@ -33,6 +44,13 @@ export function QuizzesList({
   // No data + no error = nothing to show yet, whatever the fetch phase.
   const loadingBody = !quizzes && !isError;
 
+  // Badge/Clear state for the filter popup: any control off its default —
+  // raw (un-debounced) search included, sort included (unlike filtersActive
+  // above, which only drives the empty-state copy).
+  const hasActiveFilters = Boolean(
+    searchValue.trim() || status || access.length || sort !== "newest",
+  );
+
   return (
     <div className="w-full lg:w-64 min-w-0 flex flex-col font-body ml-0 p-3 gap-3">
       <div className="flex-1 flex flex-col rounded-lg bg-specialsurface border border-muted/20 lg:overflow-hidden">
@@ -41,14 +59,29 @@ export function QuizzesList({
           <h2 className="text-sm font-display font-semibold text-inkondark">
             Examinations
           </h2>
-          <input
-            type="search"
-            value={searchValue}
-            onChange={(event) => onSearchChange?.(event.target.value)}
-            placeholder="Search examinations…"
-            aria-label="Search examinations"
-            className="input-well w-full px-3 py-2 text-sm text-inkondark"
-          />
+          <div className="flex items-center gap-2">
+            <input
+              type="search"
+              value={searchValue}
+              onChange={(event) => onSearchChange?.(event.target.value)}
+              placeholder="Search examinations…"
+              aria-label="Search examinations"
+              className="input-well min-w-0 flex-1 px-3 py-2 text-sm text-inkondark"
+            />
+            <QuizListFilters
+              status={status}
+              access={access}
+              sort={sort}
+              hasActiveFilters={hasActiveFilters}
+              userClasses={userClasses}
+              isFetchingClasses={isFetchingClasses}
+              classFetchError={classFetchError}
+              onStatusChange={onStatusChange}
+              onAccessChange={onAccessChange}
+              onSortChange={onSortChange}
+              onClearFilters={onClearFilters}
+            />
+          </div>
         </div>
 
         {/* Quiz List — loading/error/list swap here only */}

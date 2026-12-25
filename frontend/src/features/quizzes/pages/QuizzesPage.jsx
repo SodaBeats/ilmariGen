@@ -79,6 +79,13 @@ export function QuizzesPage() {
     setPage(0);
   };
 
+  // Clear resets every control (search input included) to the defaults;
+  // the empty-search rule above makes the unfiltered query fire at once.
+  const clearFilters = () => {
+    setFilters(DEFAULT_QUIZ_FILTERS);
+    setPage(0);
+  };
+
   const {
     data: pagedQuizzes,
     isFetching: pagedQuizzesFetching,
@@ -218,6 +225,16 @@ export function QuizzesPage() {
               searchValue={filters.search}
               filtersActive={filtersActive}
               onSearchChange={(value) => applyFilter({ search: value })}
+              status={filters.status}
+              access={filters.access}
+              sort={filters.sort}
+              onStatusChange={(value) => applyFilter({ status: value })}
+              onAccessChange={(value) => applyFilter({ access: value })}
+              onSortChange={(value) => applyFilter({ sort: value })}
+              onClearFilters={clearFilters}
+              userClasses={userClasses}
+              isFetchingClasses={isFetchingClasses}
+              classFetchError={classFetchError}
             />
           ),
         },
