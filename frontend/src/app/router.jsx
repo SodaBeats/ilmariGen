@@ -6,6 +6,7 @@ import { LoginPage } from "../features/auth/pages/LoginPage";
 import { QuizzesPage } from "../features/quizzes/pages/QuizzesPage";
 import { StudentTokenPage } from "../features/student-quiz/pages/StudentTokenPage";
 import { StudentQuizPage } from "../features/student-quiz/pages/StudentQuizPage";
+import { ResultsPage } from "../features/student-quiz/pages/ResultsPage";
 import { ClassesPage } from "../features/classes/pages/ClassesPage";
 import { ExamAttemptsPage } from "../features/exam-attempts/pages/ExamAttemptsPage";
 import { AdminDashboardPage } from "../features/admin/pages/AdminDashboardPage";
@@ -141,6 +142,16 @@ export function AppRoutes() {
           element={
             <RequireRole role="student">
               <StudentQuizPage />
+            </RequireRole>
+          }
+        />
+        {/* Post-submission summary (show_student_summary). More specific
+            than /student, same :quizToken param as the quiz route. */}
+        <Route
+          path="/student/results/:quizToken"
+          element={
+            <RequireRole role="student">
+              <ResultsPage />
             </RequireRole>
           }
         />

@@ -149,6 +149,21 @@ export function QuizForgeModal({
             className="input-well w-full px-3 py-2 text-muted transition"
           />
         </div>
+        <div>
+          <input
+            type="checkbox"
+            checked={forgeQuizData.misc?.show_student_summary ?? false}
+            onChange={(e) => {
+              const checked = e.target.checked;
+              setForgeQuizData((prev) => ({
+                ...prev,
+                misc: { ...prev.misc, show_student_summary: checked },
+              }));
+            }}
+            className="mr-2"
+          />
+          <span>Allow students to review attempt summary</span>
+        </div>
       </div>
 
       <div className="flex gap-3 mt-6">

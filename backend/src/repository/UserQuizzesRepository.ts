@@ -11,6 +11,9 @@ import {
   lte,
   avg,
   max,
+  ilike,
+  inArray,
+  exists,
 } from 'drizzle-orm';
 import { db, type QueryClient } from '../db/db.js';
 import {
@@ -21,9 +24,61 @@ import {
   quiz_access_db,
   students_classes_db,
 } from '../db/schema.js';
+import { mergeJsonb } from './helper/mergeJsonb.js';
 
 type QuizInputData = InferInsertModel<typeof quizzes_db>;
 type QuizUpdateData = Partial<QuizInputData>;
+
+// Optional filters for GET /api/quizzes (quizzes list sidebar). Every field
+// absent = no filtering, which reproduces the pre-filter behavior exactly.
+export type QuizListFilters = {
+  /** Already trimmed by the route; '' / undefined = no search. */
+  search?: string;
+  status?: 'draft' | 'published';
+  /** Non-empty = restricted quizzes assigned to ANY of these classes. */
+  access?: number[];
+  sort?: 'newest' | 'oldest';
+};
+
+// Shared WHERE for the filtered list and its count, so totalQuizzes always
+// matches the rows the page can actually reach.
+function buildQuizListWhere(userId: number, filters: QuizListFilters = {}) {
+  const { search, status, access } = filters;
+
+  return and(
+    eq(quizzes_db.user_id, userId),
+    search ? ilike(quizzes_db.quiz_title, `%${search}%`) : undefined,
+    status ? eq(quizzes_db.status, status) : undefined,
+    // EXISTS, not a join: the list query already left-joins quiz_access_db to
+    // aggregate each quiz's classIds, and filtering that join would truncate
+    // the aggregate. 'anyone' quizzes have no access rows, and the explicit
+    // accessibility check keeps them out even if a stray row exists.
+    access && access.length > 0
+      ? and(
+          eq(quizzes_db.accessibility, 'restricted'),
+          exists(
+            db
+              .select({ one: sql`1` })
+              .from(quiz_access_db)
+              .where(
+                and(
+                  eq(quiz_access_db.quiz_id, quizzes_db.id),
+                  inArray(quiz_access_db.class_id, access),
+                ),
+              ),
+          ),
+        )
+      : undefined,
+  );
+}
+
+// newest (default) = created_at DESC, id DESC; oldest mirrors it. The id
+// tie-break keeps pages stable when timestamps collide.
+function quizListOrderBy(sort?: 'newest' | 'oldest') {
+  return sort === 'oldest'
+    ? [asc(quizzes_db.created_at), asc(quizzes_db.id)]
+    : [desc(quizzes_db.created_at), desc(quizzes_db.id)];
+}
 
 function getDashboardSubmissionCounts(userId: number) {
   const restrictedCounts = db
@@ -96,6 +151,7 @@ export const UserQuizzesRepository = {
       maxAttempts: quizzes_db.max_attempts,
       status: quizzes_db.status,
       dueDate: quizzes_db.due_date,
+      misc: quizzes_db.misc,
     });
     return quiz ?? null;
   },
@@ -105,6 +161,7 @@ export const UserQuizzesRepository = {
     userId: number,
     limit: number = 20,
     offset: number = 0,
+    filters: QuizListFilters = {},
   ) {
     const quizzes = await db
       .select({
@@ -118,6 +175,7 @@ export const UserQuizzesRepository = {
         accessibility: quizzes_db.accessibility,
         questionCount: countDistinct(questions_db.id),
         attemptCount: countDistinct(quiz_attempts_db.user_id),
+        misc: quizzes_db.misc,
         // Aggregate class_id integers into a array of numbers
         classIds: sql<number[]>`
         COALESCE(
@@ -131,9 +189,9 @@ export const UserQuizzesRepository = {
       .leftJoin(questions_db, eq(quizzes_db.id, questions_db.quiz_id))
       .leftJoin(quiz_access_db, eq(quizzes_db.id, quiz_access_db.quiz_id))
       .leftJoin(quiz_attempts_db, eq(quizzes_db.id, quiz_attempts_db.quiz_id))
-      .where(eq(quizzes_db.user_id, userId))
+      .where(buildQuizListWhere(userId, filters))
       .groupBy(quizzes_db.id)
-      .orderBy(desc(quizzes_db.created_at))
+      .orderBy(...quizListOrderBy(filters.sort))
       .limit(limit)
       .offset(offset);
 
@@ -146,9 +204,13 @@ export const UserQuizzesRepository = {
     quizId: number,
     tx: QueryClient = db,
   ) {
+    const { misc, ...rest } = data;
     const [updated] = await tx
       .update(quizzes_db)
-      .set(data)
+      .set({
+        ...rest,
+        misc: misc ? mergeJsonb(quizzes_db.misc, misc) : undefined,
+      })
       .where(eq(quizzes_db.id, quizId))
       .returning();
     return updated ?? null;
@@ -167,6 +229,7 @@ export const UserQuizzesRepository = {
         maxAttempts: quizzes_db.max_attempts,
         status: quizzes_db.status,
         dueDate: quizzes_db.due_date,
+        misc: quizzes_db.misc,
         totalAttempts: count(quiz_attempts_db.id),
         totalTimeLimit: sql<number>`(
           SELECT COALESCE(SUM(${questions_db.time_limit}), 0)
@@ -248,11 +311,11 @@ export const UserQuizzesRepository = {
     return result ?? null;
   },
 
-  async countTotalQuizzes(userId: number) {
+  async countTotalQuizzes(userId: number, filters: QuizListFilters = {}) {
     const [result] = await db
       .select({ totalQuizzes: count(quizzes_db.id) })
       .from(quizzes_db)
-      .where(eq(quizzes_db.user_id, userId));
+      .where(buildQuizListWhere(userId, filters));
     return result ? result.totalQuizzes : 0;
   },
 

@@ -5,11 +5,12 @@
 // request body the backend receives.
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, waitFor, fireEvent } from "@testing-library/react";
-import { MemoryRouter, Routes, Route } from "react-router-dom";
+import { MemoryRouter, Routes, Route, useLocation, useParams } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import { StudentQuizPage } from "../features/student-quiz/pages/StudentQuizPage";
 import { AuthContext } from "../app/providers/AuthProvider";
+import { ThemeProvider } from "../app/providers/ThemeProvider";
 import { studentQuizApi } from "../features/student-quiz/api/studentQuiz.api";
 import {
   progressKey,
@@ -22,6 +23,7 @@ vi.mock("../features/student-quiz/api/studentQuiz.api", () => ({
     fetch: vi.fn(),
     submit: vi.fn(),
     deleteAttempt: vi.fn(),
+    fetchSummary: vi.fn(),
   },
 }));
 
@@ -45,6 +47,17 @@ const attemptId = "att-1";
 
 const logout = vi.fn();
 
+// Stands in for ResultsPage so this file tests only the navigation contract
+// (destination + router state), not the results rendering itself — which
+// lives in results-page.test.jsx.
+function ResultsProbe() {
+  const { quizToken } = useParams();
+  const location = useLocation();
+  return (
+    <div>{`results:${quizToken}:${JSON.stringify(location.state ?? null)}`}</div>
+  );
+}
+
 function renderStudentQuizPage() {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -57,19 +70,25 @@ function renderStudentQuizPage() {
   };
 
   return render(
-    <AuthContext.Provider value={authValue}>
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={[`/student/quiz/${QUIZ_TOKEN}`]}>
-          <Routes>
-            <Route
-              path="/student/quiz/:quizToken"
-              element={<StudentQuizPage />}
-            />
-            <Route path="/student" element={<div>student home</div>} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>
-    </AuthContext.Provider>,
+    <ThemeProvider>
+      <AuthContext.Provider value={authValue}>
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter initialEntries={[`/student/quiz/${QUIZ_TOKEN}`]}>
+            <Routes>
+              <Route
+                path="/student/quiz/:quizToken"
+                element={<StudentQuizPage />}
+              />
+              <Route path="/student" element={<div>student home</div>} />
+              <Route
+                path="/student/results/:quizToken"
+                element={<ResultsProbe />}
+              />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </AuthContext.Provider>
+    </ThemeProvider>,
   );
 }
 
@@ -194,6 +213,71 @@ describe("StudentQuizPage navigation", () => {
     expect(await screen.findByText("Second question")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "← Previous" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Next →" })).toBeDisabled();
+  });
+});
+
+describe("StudentQuizPage summary redirect (show_student_summary)", () => {
+  const submitThroughDialog = async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Submit Quiz" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Submit quiz" }));
+  };
+
+  it("navigates to the results page with the attempt id when the flag is on", async () => {
+    studentQuizApi.fetch.mockResolvedValue({
+      quiz: { ...quiz, misc: { show_student_summary: true } },
+      questions,
+      attemptId,
+      totalAttempts: 0,
+    });
+
+    renderStudentQuizPage();
+    await screen.findByText("Which option is Beta?");
+    fireEvent.click(screen.getByRole("button", { name: /Beta/ }));
+    await submitThroughDialog();
+
+    expect(
+      await screen.findByText(
+        `results:${QUIZ_TOKEN}:${JSON.stringify({ attemptId })}`,
+      ),
+    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(studentQuizApi.submit).toHaveBeenCalledTimes(1),
+    );
+  });
+
+  it("keeps going to /student when the flag is off or absent", async () => {
+    renderStudentQuizPage();
+    await screen.findByText("Which option is Beta?");
+    fireEvent.click(screen.getByRole("button", { name: /Beta/ }));
+    await submitThroughDialog();
+
+    expect(await screen.findByText("student home")).toBeInTheDocument();
+  });
+
+  it("Submit & Exit goes to /student even when the flag is on", async () => {
+    studentQuizApi.fetch.mockResolvedValue({
+      quiz: { ...quiz, misc: { show_student_summary: true } },
+      questions,
+      attemptId,
+      totalAttempts: 0,
+    });
+
+    renderStudentQuizPage();
+    await screen.findByText("Which option is Beta?");
+
+    // back-navigation warning → Submit & Exit (the "student is leaving" path)
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Submit & Exit" }),
+    );
+
+    expect(await screen.findByText("student home")).toBeInTheDocument();
+    expect(
+      screen.queryByText(new RegExp(`results:${QUIZ_TOKEN}`)),
+    ).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(studentQuizApi.submit).toHaveBeenCalledTimes(1),
+    );
   });
 });
 

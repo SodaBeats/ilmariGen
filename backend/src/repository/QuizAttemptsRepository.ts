@@ -100,6 +100,33 @@ export const QuizAttemptsRepo = {
     return attempt ?? null;
   },
 
+  //one student's own attempt for the results-summary endpoint (user-scoped)
+  async getStudentAttemptSummary(
+    attemptId: number,
+    quizId: number,
+    userId: number,
+  ) {
+    const [attempt] = await db
+      .select({
+        id: quiz_attempts_db.id,
+        status: quiz_attempts_db.status,
+        rawScore: quiz_attempts_db.raw_score,
+        maxPossibleScore: quiz_attempts_db.max_possible_score,
+        attemptRemarks: quiz_attempts_db.attempt_remarks,
+      })
+      .from(quiz_attempts_db)
+      .where(
+        and(
+          eq(quiz_attempts_db.id, attemptId),
+          eq(quiz_attempts_db.quiz_id, quizId),
+          eq(quiz_attempts_db.user_id, userId),
+        ),
+      )
+      .limit(1);
+
+    return attempt ?? null;
+  },
+
   //get first finished attempt
   async getFirstFinishedAttempt(quizId: number) {
     const [result] = await db

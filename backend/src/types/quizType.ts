@@ -17,4 +17,5 @@ export type Quiz = {
   max_attempts: number;
   due_date: Date;
   status: Status;
+  misc?: Record<string, unknown>;
 };

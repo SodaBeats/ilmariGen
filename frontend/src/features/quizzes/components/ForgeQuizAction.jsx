@@ -20,6 +20,7 @@ export function ForgeQuizAction({ selectedFile, setQuizMetadata }) {
     accessibility: "anyone",
     selectedClassIds: [],
     studentAccess: [],
+    misc: { show_student_summary: false },
   });
 
   const location = useLocation();
@@ -40,6 +41,7 @@ export function ForgeQuizAction({ selectedFile, setQuizMetadata }) {
       accessibility: "anyone",
       selectedClassIds: [],
       studentAccess: [],
+      misc: { show_student_summary: false },
     });
     setIsForgeQuizModalOpen(true);
   };
@@ -70,6 +72,7 @@ export function ForgeQuizAction({ selectedFile, setQuizMetadata }) {
       accessibility: "anyone",
       selectedClassIds: [],
       studentAccess: [],
+      misc: { show_student_summary: false },
     });
   };
 
@@ -111,6 +114,7 @@ export function ForgeQuizAction({ selectedFile, setQuizMetadata }) {
         accessibility,
         classIds: selectedClassIds,
         studentAccess: forgeQuizData.studentAccess || [],
+        misc: forgeQuizData.misc,
       });
 
       setQuizMetadata(data.quiz);

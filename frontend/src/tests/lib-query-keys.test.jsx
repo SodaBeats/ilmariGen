@@ -26,7 +26,11 @@ describe("lib/queryKeys — invalidation prefixes", () => {
   it("keeps class list, document content, and attempt keys under their all prefixes", () => {
     expect(startsWith(classKeys.list, classKeys.all)).toBe(true);
     expect(startsWith(docKeys.content(3), docKeys.all)).toBe(true);
-    expect(startsWith(docKeys.list(1), docKeys.all)).toBe(true);
+    expect(startsWith(docKeys.list({ page: 1 }), docKeys.all)).toBe(true);
+    // Each filter combo is a distinct cache sharing one invalidation prefix.
+    expect(docKeys.list({ page: 1, search: "bio" })).not.toEqual(
+      docKeys.list({ page: 1 }),
+    );
     expect(startsWith(attemptKeys.quiz("TOKEN"), attemptKeys.all)).toBe(true);
     // Exam-attempts page: detail + list are distinct caches sharing one
     // invalidation prefix (list nests under detail).

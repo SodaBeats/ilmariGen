@@ -21,17 +21,17 @@ import { rejectIfQuizLocked } from '../utils/quizLock.util.js';
 
 const router = express.Router();
 
+router.use(verifyToken, verifyTeacher);
+
 // ROUTER FOR MAKING QUIZ ---------------------------------------------
 router.post(
   '/',
-  verifyToken,
-  verifyTeacher,
   userBasedRateLimiter(3, 3),
   quizInputValidator,
   async (req: Request, res: Response, next: NextFunction) => {
     const { id, role } = req.user;
 
-    const formattedData: Quiz = {
+    const normalized: Quiz = {
       user_id: id,
       quiz_title: req.body.quizTitle,
       quiz_description: req.body.description,
@@ -40,15 +40,13 @@ router.post(
       max_attempts: req.body.maxAttempts,
       due_date: new Date(req.body.dueDate),
       status: req.body.status,
+      misc: req.body.misc,
     };
 
     try {
       //insert quiz data to database
       const newQuiz = await db.transaction(async (tx) => {
-        const quiz = await UserQuizzesRepository.insertNewQuiz(
-          formattedData,
-          tx,
-        );
+        const quiz = await UserQuizzesRepository.insertNewQuiz(normalized, tx);
         if (!quiz) {
           throw new Error('Failed to create quiz');
         }
@@ -78,43 +76,97 @@ router.post(
 );
 
 // ROUTER FOR GETTING ALL QUIZ RELATED TO USER ----------------------------------------
-router.get(
-  '/',
-  verifyToken,
-  userBasedRateLimiter(5, 5),
-  async (req, res, next) => {
-    const limit = Number(req.query.limit) || 20;
-    const offset = Number(req.query.offset) || 0;
-    const MAX_LIMIT = 20;
+// Query params: limit/offset (pagination) plus optional filters —
+// search (title substring), status (draft|published), access (comma-separated
+// class ids, OR semantics, restricted quizzes only), sort (newest|oldest).
+// Invalid filter values are a 400, not a silent default.
+router.get('/', userBasedRateLimiter(5, 50), async (req, res, next) => {
+  const limit = Number(req.query.limit) || 20;
+  const offset = Number(req.query.offset) || 0;
+  const MAX_LIMIT = 20;
 
-    if (limit < 0 || offset < 0 || limit > MAX_LIMIT) {
+  if (limit < 0 || offset < 0 || limit > MAX_LIMIT) {
+    return res
+      .status(400)
+      .json({ success: false, message: 'Invalid pagination parameters' });
+  }
+
+  const search =
+    typeof req.query.search === 'string' ? req.query.search.trim() : '';
+
+  let status: 'draft' | 'published' | undefined;
+  if (req.query.status !== undefined) {
+    if (
+      typeof req.query.status !== 'string' ||
+      !['draft', 'published'].includes(req.query.status)
+    ) {
       return res
         .status(400)
-        .json({ success: false, message: 'Invalid pagination parameters' });
+        .json({ success: false, message: 'Invalid status filter' });
     }
+    status = req.query.status as 'draft' | 'published';
+  }
 
-    try {
-      //count all questions assigned to a quiz
-      const userQuizzes = await UserQuizzesRepository.getAllUserQuizzes(
-        req.user.id,
-        limit,
-        offset,
-      );
-      const totalQuizzes = await UserQuizzesRepository.countTotalQuizzes(
-        req.user.id,
-      );
-      return res.status(200).json({ success: true, userQuizzes, totalQuizzes });
-    } catch (error) {
-      next(error);
+  let sort: 'newest' | 'oldest' | undefined;
+  if (req.query.sort !== undefined) {
+    if (
+      typeof req.query.sort !== 'string' ||
+      !['newest', 'oldest'].includes(req.query.sort)
+    ) {
+      return res
+        .status(400)
+        .json({ success: false, message: 'Invalid sort option' });
     }
-  },
-);
+    sort = req.query.sort as 'newest' | 'oldest';
+  }
+
+  let access: number[] | undefined;
+  // `access=` (empty) is treated as absent; repeated/array values are
+  // rejected rather than guessed at.
+  if (typeof req.query.access === 'string') {
+    if (req.query.access !== '') {
+      const ids = req.query.access.split(',').map((token) => Number(token));
+      if (ids.some((id) => !Number.isInteger(id) || id <= 0)) {
+        return res
+          .status(400)
+          .json({ success: false, message: 'Invalid access filter' });
+      }
+      access = ids;
+    }
+  } else if (req.query.access !== undefined) {
+    return res
+      .status(400)
+      .json({ success: false, message: 'Invalid access filter' });
+  }
+
+  const filters = {
+    search: search || undefined,
+    status,
+    access,
+    sort,
+  };
+
+  try {
+    //count all questions assigned to a quiz
+    const userQuizzes = await UserQuizzesRepository.getAllUserQuizzes(
+      req.user.id,
+      limit,
+      offset,
+      filters,
+    );
+    const totalQuizzes = await UserQuizzesRepository.countTotalQuizzes(
+      req.user.id,
+      filters,
+    );
+    return res.status(200).json({ success: true, userQuizzes, totalQuizzes });
+  } catch (error) {
+    next(error);
+  }
+});
 
 // ROUTER FOR GETTING ALL QUESTIONS RELATED TO QUIZ ------------------------------------
 router.get(
   '/questions',
-  verifyToken,
-  verifyTeacher,
   userBasedRateLimiter(5, 10),
   async (req, res, next) => {
     const { quizId } = req.query;
@@ -151,46 +203,36 @@ router.get(
 );
 
 // ROUTER FOR EXAM DETAILS (attempts page, left panel) ------------------------------------
-router.get(
-  '/:quizId',
-  verifyToken,
-  verifyTeacher,
-  userBasedRateLimiter(5, 10),
-  async (req, res, next) => {
-    const quizId = Number(req.params.quizId);
-    if (Number.isNaN(quizId)) {
+router.get('/:quizId', userBasedRateLimiter(5, 10), async (req, res, next) => {
+  const quizId = Number(req.params.quizId);
+  if (Number.isNaN(quizId)) {
+    return res.status(400).json({ success: false, message: 'Invalid Quiz ID' });
+  }
+
+  try {
+    const quizInfo = await UserQuizzesRepository.getQuizById(quizId);
+    if (!quizInfo || quizInfo.user_id !== req.user.id) {
       return res
-        .status(400)
-        .json({ success: false, message: 'Invalid Quiz ID' });
+        .status(404)
+        .json({ success: false, message: 'Quiz not found' });
     }
 
-    try {
-      const quizInfo = await UserQuizzesRepository.getQuizById(quizId);
-      if (!quizInfo || quizInfo.user_id !== req.user.id) {
-        return res
-          .status(404)
-          .json({ success: false, message: 'Quiz not found' });
-      }
-
-      const exam = await UserQuizzesRepository.getQuizDetails(quizId);
-      if (!exam) {
-        return res
-          .status(404)
-          .json({ success: false, message: 'Quiz not found' });
-      }
-
-      return res.status(200).json({ success: true, exam });
-    } catch (error) {
-      return next(error);
+    const exam = await UserQuizzesRepository.getQuizDetails(quizId);
+    if (!exam) {
+      return res
+        .status(404)
+        .json({ success: false, message: 'Quiz not found' });
     }
-  },
-);
+
+    return res.status(200).json({ success: true, exam });
+  } catch (error) {
+    return next(error);
+  }
+});
 
 // ROUTER TO CHECK IF QUIZ HAS ATTEMPTS ----------------------------------------------
 router.get(
   '/:quizId/attempts',
-  verifyToken,
-  verifyTeacher,
   userBasedRateLimiter(3, 3),
   async (req, res, next) => {
     const quizId = Number(req.params.quizId);
@@ -227,8 +269,6 @@ router.get(
 // never matches the :attemptId param.
 router.get(
   '/:quizId/attempts/list',
-  verifyToken,
-  verifyTeacher,
   userBasedRateLimiter(5, 10),
   async (req, res, next) => {
     const quizId = Number(req.params.quizId);
@@ -267,8 +307,6 @@ router.get(
 // never swallowed by :attemptId.
 router.get(
   '/:quizId/attempts/:attemptId',
-  verifyToken,
-  verifyTeacher,
   userBasedRateLimiter(5, 10),
   async (req, res, next) => {
     const quizId = Number(req.params.quizId);
@@ -330,8 +368,6 @@ router.get(
 // ROUTER TO GET METRICS FOR DASHBOARD ----------------------------------------------
 router.get(
   '/:quizId/metrics',
-  verifyToken,
-  verifyTeacher,
   userBasedRateLimiter(5, 10),
   async (req, res, next) => {
     const quizId = Number(req.params.quizId);
@@ -377,8 +413,6 @@ router.get(
 // ROUTER TO GET STUDENT RANKING FOR DASHBOARD -----------------------------------------
 router.get(
   '/:quizId/students',
-  verifyToken,
-  verifyTeacher,
   userBasedRateLimiter(5, 10),
   async (req, res, next) => {
     const quizId = Number(req.params.quizId);
@@ -419,8 +453,6 @@ router.get(
 // GET QUESTION CORRECTION RATE RANKING FOR DASHBOARD ----------------------------------
 router.get(
   '/:quizId/questions',
-  verifyToken,
-  verifyTeacher,
   userBasedRateLimiter(5, 10),
   async (req, res, next) => {
     const quizId = Number(req.params.quizId);
@@ -451,8 +483,6 @@ router.get(
 // GET ALL QUIZ TAKER SCORE -------------------------------------------------------------
 router.get(
   '/:quizId/score',
-  verifyToken,
-  verifyTeacher,
   userBasedRateLimiter(5, 10),
   async (req, res, next) => {
     const quizId = Number(req.params.quizId);
@@ -483,8 +513,6 @@ router.get(
 // GET PER CLASS AVERAGE RANKING ----------------------------------------------------
 router.get(
   '/:quizId/classesavg',
-  verifyToken,
-  verifyTeacher,
   userBasedRateLimiter(5, 10),
   async (req, res, next) => {
     const quizId = Number(req.params.quizId);
@@ -516,8 +544,6 @@ router.get(
 // ROUTER FOR QUESTION UPDATES ------------------------------------------------------
 router.patch(
   '/:quizId/question/:questionId',
-  verifyToken,
-  verifyTeacher,
   userBasedRateLimiter(5, 5),
   questionInputValidator,
   async (req: Request, res: Response, next: NextFunction) => {
@@ -560,13 +586,16 @@ router.patch(
 //ROUTER FOR QUIZ METADATA UPDATES -------------------------------------------------
 router.patch(
   '/:quizId',
-  verifyToken,
-  verifyTeacher,
   userBasedRateLimiter(5, 5),
   quizPatchInputValidator,
   async (req: Request, res: Response, next: NextFunction) => {
     const { role } = req.user;
-    const { quizId } = req.params;
+    const quizId = Number(req.params.quizId);
+
+    if (!quizId || Number.isNaN(quizId))
+      return res
+        .status(400)
+        .json({ success: false, message: 'Invalid quiz ID' });
 
     if (Object.keys(req.body).length < 1) {
       return res
@@ -575,7 +604,7 @@ router.patch(
     }
 
     try {
-      const quizInfo = await UserQuizzesRepository.getQuizById(Number(quizId));
+      const quizInfo = await UserQuizzesRepository.getQuizById(quizId);
       if (!quizInfo || quizInfo.user_id !== req.user.id) {
         return res
           .status(404)
@@ -583,7 +612,7 @@ router.patch(
       }
       if (
         !isStatusOnlyUpdate(req.body) &&
-        (await rejectIfQuizLocked(res, Number(quizId)))
+        (await rejectIfQuizLocked(res, quizId))
       ) {
         return;
       }
@@ -594,17 +623,17 @@ router.patch(
         : {
             quiz_title: req.body.quizTitle,
             quiz_description: req.body.description,
-            time_limit: req.body.timeLimit,
             due_date: new Date(req.body.dueDate),
             max_attempts: req.body.maxAttempts,
             status: req.body.status,
             accessibility: req.body.accessibility,
+            misc: req.body.misc, // {show_student_summary: boolean} object
           };
 
       await db.transaction(async (tx) => {
         const updatedQuiz = await UserQuizzesRepository.updateQuizDataReturnAll(
           normalized,
-          Number(quizId),
+          quizId,
           tx,
         );
         if (!updatedQuiz) {
@@ -612,7 +641,7 @@ router.patch(
         }
         if (Array.isArray(req.body.classIds)) {
           const accessUpdated = await QuizAccessRepo.updateAccess(
-            Number(quizId),
+            quizId,
             req.body.classIds,
             tx,
           );
@@ -628,40 +657,32 @@ router.patch(
 );
 
 // DELETE QUIZ
-router.delete(
-  '/:id',
-  verifyToken,
-  verifyTeacher,
-  userBasedRateLimiter(5, 5),
-  async (req, res, next) => {
-    const quizId = Number(req.params.id);
-    if (Number.isNaN(quizId)) {
+router.delete('/:id', userBasedRateLimiter(5, 5), async (req, res, next) => {
+  const quizId = Number(req.params.id);
+  if (Number.isNaN(quizId)) {
+    return res.status(400).json({ success: false, message: 'Invalid Quiz ID' });
+  }
+  try {
+    const quizInfo = await UserQuizzesRepository.getQuizById(Number(quizId));
+    if (!quizInfo || quizInfo.user_id !== req.user.id) {
       return res
-        .status(400)
-        .json({ success: false, message: 'Invalid Quiz ID' });
+        .status(404)
+        .json({ success: false, message: 'Quiz not found' });
     }
-    try {
-      const quizInfo = await UserQuizzesRepository.getQuizById(Number(quizId));
-      if (!quizInfo || quizInfo.user_id !== req.user.id) {
-        return res
-          .status(404)
-          .json({ success: false, message: 'Quiz not found' });
-      }
-      const deletedQuiz = await UserQuizzesRepository.deleteQuiz(
-        req.user.id,
-        quizId,
-      );
-      if (!deletedQuiz) {
-        return res
-          .status(404)
-          .json({ success: false, message: 'Quiz not found' });
-      } else {
-        return res.status(200).json({ success: true });
-      }
-    } catch (error) {
-      return next(error);
+    const deletedQuiz = await UserQuizzesRepository.deleteQuiz(
+      req.user.id,
+      quizId,
+    );
+    if (!deletedQuiz) {
+      return res
+        .status(404)
+        .json({ success: false, message: 'Quiz not found' });
+    } else {
+      return res.status(200).json({ success: true });
     }
-  },
-);
+  } catch (error) {
+    return next(error);
+  }
+});
 
 export default router;

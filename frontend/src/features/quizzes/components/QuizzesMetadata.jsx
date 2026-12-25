@@ -198,6 +198,22 @@ export function QuizzesMetadata({
               </select>
             </div>
           </div>
+          <div>
+            <input
+              type="checkbox"
+              checked={editingQuiz.misc?.show_student_summary ?? false}
+              onChange={(e) => {
+                const checked = e.target.checked;
+                setEditingQuiz((prev) => ({
+                  ...prev,
+                  misc: { ...prev.misc, show_student_summary: checked },
+                }));
+              }}
+              className="mr-2"
+              disabled={attemptsExist}
+            />
+            <span>Allow students to review attempt summary</span>
+          </div>
         </div>
 
         {/* Actions */}

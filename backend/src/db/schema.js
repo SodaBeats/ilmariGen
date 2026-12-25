@@ -12,6 +12,7 @@ import {
   vector,
   primaryKey,
   date,
+  jsonb,
 } from 'drizzle-orm/pg-core';
 import { sql, relations } from 'drizzle-orm';
 
@@ -92,31 +93,12 @@ export const quizzes_db = pgTable(
     accessibility: text('accessibility', { enum: ['anyone', 'restricted'] })
       .default('anyone')
       .notNull(),
+    misc: jsonb('misc').default({ show_student_summary: false }).notNull(),
     status: text('status').notNull().default('draft'),
     due_date: timestamp('due_date', { withTimezone: true }).notNull(),
     created_at: timestamp('created_at').defaultNow().notNull(),
   },
   (table) => [index('quiz_token_idx').on(table.share_token)],
-);
-
-export const quiz_questions_db = pgTable(
-  'quiz_questions_db',
-  {
-    id: serial('id').primaryKey(),
-    quiz_id: integer('quiz_id')
-      .references(() => quizzes_db.id, { onDelete: 'cascade' })
-      .notNull(),
-    question_id: integer('question_id')
-      .references(() => questions_db.id, { onDelete: 'cascade' })
-      .notNull(),
-  },
-  (table) => [
-    // This index to speed up extraction of questions assigned  to the same quiz id
-    index('quiz_id_idx').on(table.quiz_id),
-
-    // Prevent the same question from being added to the same quiz twice
-    unique('unique_quiz_question').on(table.quiz_id, table.question_id),
-  ],
 );
 
 export const quiz_attempts_db = pgTable('quiz_attempts_db', {
@@ -266,28 +248,4 @@ export const token_usage_db = pgTable(
     // required for the upsert, and prevents duplicate rows per day
     unique('unique_user_usage_date').on(table.user_id, table.usage_date),
   ],
-);
-
-// --RELATIONS
-
-export const quizzesRelations = relations(quizzes_db, ({ many }) => ({
-  quiz_questions_db: many(quiz_questions_db),
-}));
-
-export const questionsRelations = relations(questions_db, ({ many }) => ({
-  quiz_questions_db: many(quiz_questions_db),
-}));
-
-export const quizQuestionsRelations = relations(
-  quiz_questions_db,
-  ({ one }) => ({
-    quiz: one(quizzes_db, {
-      fields: [quiz_questions_db.quiz_id],
-      references: [quizzes_db.id],
-    }),
-    question: one(questions_db, {
-      fields: [quiz_questions_db.question_id],
-      references: [questions_db.id],
-    }),
-  }),
 );

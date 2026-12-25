@@ -216,6 +216,93 @@ router.get(
   },
 );
 
+// Post-submission summary for the student results page (show_student_summary).
+// Pollable: while grading is still running the attempt is 'in-progress' and
+// score/summary come back null — the client keeps asking until that changes.
+router.get(
+  '/:quizToken/summary',
+  verifyToken,
+  userBasedRateLimiter(5, 5),
+  async (req, res, next) => {
+    const { quizToken } = req.params;
+    const userId = Number(req.user.id);
+    const attemptId = Number(req.query.attemptId);
+
+    if (!quizToken || typeof quizToken !== 'string') {
+      return res.status(400).json({ success: false, message: 'Invalid token' });
+    }
+
+    if (!Number.isInteger(attemptId) || attemptId <= 0) {
+      return res
+        .status(400)
+        .json({ success: false, message: 'Invalid attemptId' });
+    }
+
+    try {
+      // FETCH QUIZ (must exist and be published)
+      const quiz = await UserQuizzesRepository.getQuizInfo(quizToken, userId);
+      if (!quiz || quiz.status !== 'published') {
+        return res
+          .status(404)
+          .json({ success: false, message: 'Quiz not found' });
+      }
+
+      // GATE on the teacher's show_student_summary setting
+      const showSummary = (quiz.misc as { show_student_summary?: unknown })
+        ?.show_student_summary;
+      if (showSummary !== true) {
+        return res.status(403).json({
+          success: false,
+          message: 'Summary not available for this quiz',
+        });
+      }
+
+      // FETCH the student's own attempt, scoped to this quiz and user
+      const attempt = await QuizAttemptsRepo.getStudentAttemptSummary(
+        attemptId,
+        quiz.id,
+        userId,
+      );
+      if (!attempt) {
+        return res
+          .status(404)
+          .json({ success: false, message: 'Attempt not found' });
+      }
+
+      if (attempt.status === 'completed') {
+        return res.status(200).json({
+          success: true,
+          status: 'completed',
+          score: {
+            earned: attempt.rawScore ?? 0,
+            total: attempt.maxPossibleScore ?? 0,
+          },
+          summary: attempt.attemptRemarks ?? null,
+        });
+      }
+
+      if (attempt.status === 'needs-review') {
+        return res.status(200).json({
+          success: true,
+          status: 'needs-review',
+          score: null,
+          summary: null,
+        });
+      }
+
+      // 'in-progress' — grading still running (or the attempt never closed)
+      return res.status(200).json({
+        success: true,
+        status: 'in-progress',
+        score: null,
+        summary: null,
+      });
+    } catch (error) {
+      return next(error);
+    }
+  },
+);
+
 router.delete(
   '/:quizToken',
   verifyToken,

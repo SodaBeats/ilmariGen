@@ -9,7 +9,10 @@ export const quizKeys = {
   // Every quiz-list cache (unpaginated + each page) shares this prefix.
   lists: ["quizzes", "list"],
   // list() = GET /api/quizzes (unpaginated)
-  // list({ page }) = GET /api/quizzes?limit=&offset= (paginated)
+  // list({ page, ...filters }) = GET /api/quizzes?limit=&offset=&filters… —
+  // the sidebar's filters live IN the key (documents-list pattern), so each
+  // filter combo is its own cache entry and one `quizKeys.lists` invalidation
+  // still clears all of them; the quiz picker modal passes no filters.
   list: (params = null) => [...quizKeys.lists, params],
   detail: (id) => [...quizKeys.all, "detail", id],
   // ONE key for GET /api/quizzes/questions?quizId=… (was queryQuestions + quizQuestions)
@@ -31,9 +34,11 @@ export const classKeys = {
 
 export const docKeys = {
   all: ["documents"],
-  // list(page) = paginated document picker; the content sources dropdown
-  // reads the whole list under allList.
-  list: (page = 0) => [...docKeys.all, "list", page],
+  // list({ page, search, type, sort }) = paginated document picker with its
+  // filters in the key, so each filter combo is its own cache entry and one
+  // `docKeys.all` invalidation still clears all of them; the content sources
+  // dropdown reads the whole list under allList.
+  list: (params = null) => [...docKeys.all, "list", params],
   allList: ["documents", "list", "all"],
   content: (id) => [...docKeys.all, "content", id],
   download: (id) => [...docKeys.all, "download", id],
@@ -49,6 +54,9 @@ export const tokenUsageKeys = {
 export const attemptKeys = {
   all: ["attempts"],
   quiz: (token) => [...attemptKeys.all, "quiz", token],
+  // Student results page: GET /api/student/quiz-access/:quizToken/summary
+  // attemptId in the key: one cached summary per attempt (polling + retry)
+  summary: (token, attemptId) => [...attemptKeys.all, "summary", token, attemptId],
   // Exam attempts page: exam metadata + full attempt list share the "exam"
   // prefix so one invalidation refreshes both.
   examDetail: (quizId) => [...attemptKeys.all, "exam", quizId],
