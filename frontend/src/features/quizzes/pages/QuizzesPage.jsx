@@ -19,6 +19,14 @@ import {
   useQuizQuestions,
   useQuizzes,
 } from "../api/queries.js";
+import { useDebounce } from "../../../hooks/useDebounce";
+
+const DEFAULT_QUIZ_FILTERS = {
+  search: "", // raw input — debounced into queryFilters.search before querying
+  status: "", // "" = all | "published" | "draft"
+  access: [], // selected class ids — [] = all
+  sort: "newest", // "newest" | "oldest"
+};
 
 export function QuizzesPage() {
   const location = useLocation();
@@ -41,11 +49,48 @@ export function QuizzesPage() {
   // Sidebar page state — the sidebar renders the paged list; queryQuizzes
   // stays for selection/delete/meta lookups (it can hold off-page quizzes).
   const [page, setPage] = useState(0);
+
+  // Raw filter state drives the inputs; the query runs on `queryFilters`
+  // below (search debounced 400 ms — same as the documents list — so typing
+  // can't outrun the rate limiter). Any filter change starts at page 0.
+  const [filters, setFilters] = useState(DEFAULT_QUIZ_FILTERS);
+  const debouncedSearch = useDebounce(filters.search);
+
+  // An empty input means "no search" immediately rather than after the
+  // debounce (FileSection's rule): a clear never fires a request with the
+  // previous term during the hook's settling tick — the debounced value only
+  // lags while the user is actually typing.
+  const appliedSearch = filters.search.trim() ? debouncedSearch.trim() : "";
+  const queryFilters = {
+    search: appliedSearch,
+    status: filters.status,
+    access: filters.access,
+    sort: filters.sort,
+  };
+
+  // Row-removing filters only: a sort change can't empty the list, so it
+  // must not flip the empty state to "no matches".
+  const filtersActive = Boolean(
+    queryFilters.search || queryFilters.status || queryFilters.access.length,
+  );
+
+  const applyFilter = (patch) => {
+    setFilters((prev) => ({ ...prev, ...patch }));
+    setPage(0);
+  };
+
+  // Clear resets every control (search input included) to the defaults;
+  // the empty-search rule above makes the unfiltered query fire at once.
+  const clearFilters = () => {
+    setFilters(DEFAULT_QUIZ_FILTERS);
+    setPage(0);
+  };
+
   const {
     data: pagedQuizzes,
     isFetching: pagedQuizzesFetching,
     error: pagedQuizzesError,
-  } = usePagedQuizzes(page);
+  } = usePagedQuizzes(page, queryFilters);
 
   // Fall back to the paged cache: the sidebar can select quizzes beyond
   // queryQuizzes' 20-item cap (server-side pages reach every quiz).
@@ -177,6 +222,19 @@ export function QuizzesPage() {
               selectedQuizId={selectedQuizId}
               setSelectedQuizId={setSelectedQuizId}
               onDeleteQuiz={handleDeleteQuiz}
+              searchValue={filters.search}
+              filtersActive={filtersActive}
+              onSearchChange={(value) => applyFilter({ search: value })}
+              status={filters.status}
+              access={filters.access}
+              sort={filters.sort}
+              onStatusChange={(value) => applyFilter({ status: value })}
+              onAccessChange={(value) => applyFilter({ access: value })}
+              onSortChange={(value) => applyFilter({ sort: value })}
+              onClearFilters={clearFilters}
+              userClasses={userClasses}
+              isFetchingClasses={isFetchingClasses}
+              classFetchError={classFetchError}
             />
           ),
         },

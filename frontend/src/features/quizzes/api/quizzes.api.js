@@ -26,11 +26,23 @@ export const quizzesApi = {
     return result.userQuizzes;
   },
 
-  listPaged(page = 0) {
-    const offset = page * 5;
-    const limit = 5;
+  // The quizzes-page sidebar's filters. Empty/blank values are omitted so an
+  // unfiltered call sends exactly the old URL shape (?limit=5&offset=0);
+  // `search` arrives pre-debounced and is trimmed here so "bio " and "bio"
+  // share one cache entry. Kept in sync with PAGE_SIZE in QuizzesList.jsx.
+  listPaged(page = 0, filters = {}) {
+    const params = new URLSearchParams();
+    params.set("limit", "5");
+    params.set("offset", String(page * 5));
+
+    const search = (filters.search || "").trim();
+    if (search) params.set("search", search);
+    if (filters.status) params.set("status", filters.status);
+    if (filters.access?.length) params.set("access", filters.access.join(","));
+    if (filters.sort && filters.sort !== "newest") params.set("sort", filters.sort);
+
     return apiRequest(
-      `/api/quizzes?limit=${limit}&offset=${offset}`,
+      `/api/quizzes?${params}`,
       {},
       { fallbackMessage: "Failed to fetch quizzes" },
     );

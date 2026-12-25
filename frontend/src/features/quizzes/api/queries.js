@@ -13,11 +13,14 @@ export function useQuizzes() {
   });
 }
 
-/** Paginated quiz list (quiz picker modal). */
-export function usePagedQuizzes(page) {
+// filters = { search, status, access, sort } — APPLIED values only (the
+// caller debounces the search). The key hashes structurally, so callers may
+// pass a fresh object literal each render; with no filters the key (and the
+// URL) are exactly what SelectQuizModal has always used.
+export function usePagedQuizzes(page, filters = {}) {
   return useQuery({
-    queryKey: quizKeys.list({ page }),
-    queryFn: () => quizzesApi.listPaged(page),
+    queryKey: quizKeys.list({ page, ...filters }),
+    queryFn: () => quizzesApi.listPaged(page, filters),
   });
 }
 

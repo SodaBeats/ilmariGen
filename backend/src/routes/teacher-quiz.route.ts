@@ -76,7 +76,11 @@ router.post(
 );
 
 // ROUTER FOR GETTING ALL QUIZ RELATED TO USER ----------------------------------------
-router.get('/', userBasedRateLimiter(5, 5), async (req, res, next) => {
+// Query params: limit/offset (pagination) plus optional filters —
+// search (title substring), status (draft|published), access (comma-separated
+// class ids, OR semantics, restricted quizzes only), sort (newest|oldest).
+// Invalid filter values are a 400, not a silent default.
+router.get('/', userBasedRateLimiter(5, 50), async (req, res, next) => {
   const limit = Number(req.query.limit) || 20;
   const offset = Number(req.query.offset) || 0;
   const MAX_LIMIT = 20;
@@ -87,15 +91,72 @@ router.get('/', userBasedRateLimiter(5, 5), async (req, res, next) => {
       .json({ success: false, message: 'Invalid pagination parameters' });
   }
 
+  const search =
+    typeof req.query.search === 'string' ? req.query.search.trim() : '';
+
+  let status: 'draft' | 'published' | undefined;
+  if (req.query.status !== undefined) {
+    if (
+      typeof req.query.status !== 'string' ||
+      !['draft', 'published'].includes(req.query.status)
+    ) {
+      return res
+        .status(400)
+        .json({ success: false, message: 'Invalid status filter' });
+    }
+    status = req.query.status as 'draft' | 'published';
+  }
+
+  let sort: 'newest' | 'oldest' | undefined;
+  if (req.query.sort !== undefined) {
+    if (
+      typeof req.query.sort !== 'string' ||
+      !['newest', 'oldest'].includes(req.query.sort)
+    ) {
+      return res
+        .status(400)
+        .json({ success: false, message: 'Invalid sort option' });
+    }
+    sort = req.query.sort as 'newest' | 'oldest';
+  }
+
+  let access: number[] | undefined;
+  // `access=` (empty) is treated as absent; repeated/array values are
+  // rejected rather than guessed at.
+  if (typeof req.query.access === 'string') {
+    if (req.query.access !== '') {
+      const ids = req.query.access.split(',').map((token) => Number(token));
+      if (ids.some((id) => !Number.isInteger(id) || id <= 0)) {
+        return res
+          .status(400)
+          .json({ success: false, message: 'Invalid access filter' });
+      }
+      access = ids;
+    }
+  } else if (req.query.access !== undefined) {
+    return res
+      .status(400)
+      .json({ success: false, message: 'Invalid access filter' });
+  }
+
+  const filters = {
+    search: search || undefined,
+    status,
+    access,
+    sort,
+  };
+
   try {
     //count all questions assigned to a quiz
     const userQuizzes = await UserQuizzesRepository.getAllUserQuizzes(
       req.user.id,
       limit,
       offset,
+      filters,
     );
     const totalQuizzes = await UserQuizzesRepository.countTotalQuizzes(
       req.user.id,
+      filters,
     );
     return res.status(200).json({ success: true, userQuizzes, totalQuizzes });
   } catch (error) {
