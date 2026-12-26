@@ -66,7 +66,7 @@ export const GRADING_INSTRUCTIONS_BY_TYPE: Record<
         - A wrong mechanism, or steps contradicting the reference, lowers the score even if the final stated result is right.`,
   'code-output-predict-open-ended-objective': `        ## code-output-predict-open-ended-objective
         - The reference is the exact expected output and nothing else; grade the student's output exactly, including line order.
-        - Ignore trailing whitespace on each line and one trailing final newline. All other spacing, case, and punctuation are significant.
+        - Ignore trailing whitespace on each line, one trailing final newline, and minor spacing errors that is not essential for the output. Critical output spacing, case, and punctuation are significant.
         - Output that is correct on early lines but wrong later is only partial.`,
 };
 

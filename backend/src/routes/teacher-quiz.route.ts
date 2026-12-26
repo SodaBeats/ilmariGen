@@ -562,6 +562,7 @@ router.patch(
         question_text: req.body.questionText,
         question_type: req.body.questionType,
         correct_answer: req.body.correctAnswer,
+        time_limit: req.body.timeLimit,
         option_a: req.body.optionA,
         option_b: req.body.optionB,
         option_c: req.body.optionC,
