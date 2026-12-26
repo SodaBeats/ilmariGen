@@ -1,5 +1,7 @@
 import {
+  buildGradingSystemPrompt,
   getGradingConfigForType,
+  getReasoningScoreObject,
   parseReasoningScores,
 } from '../../services/gradeReasoning.js';
 import type { ScoreableQuestion } from '../../services/gradeReasoning.js';
@@ -108,10 +110,9 @@ describe('getGradingConfigForType', () => {
     process.env.AI_BACKUP_MODEL = 'backup-model';
     process.env.AI_MODEL = 'primary-model';
 
-    expect(getGradingConfigForType('short-answer')).toEqual({
-      model: 'backup-model',
-      instructions: '',
-    });
+    const config = getGradingConfigForType('short-answer');
+    expect(config.model).toBe('backup-model');
+    expect(config.instructions).toContain('## short-answer');
   });
 
   it('falls back to AI_MODEL when AI_BACKUP_MODEL is unset', () => {
@@ -137,10 +138,9 @@ describe('getGradingConfigForType', () => {
   });
 
   it('resolves to undefined when both backup and AI_MODEL are unset', () => {
-    expect(getGradingConfigForType('short-answer')).toEqual({
-      model: undefined,
-      instructions: '',
-    });
+    const config = getGradingConfigForType('short-answer');
+    expect(config.model).toBeUndefined();
+    expect(config.instructions).toContain('## short-answer');
   });
 
   it('keeps the default model for every other type regardless of backup', () => {
@@ -151,12 +151,95 @@ describe('getGradingConfigForType', () => {
       'general-open-ended-objective',
       'code-explain-open-ended-objective',
       'code-output-predict-open-ended-objective',
-      'multiple-choice',
     ]) {
+      const config = getGradingConfigForType(type);
+      expect(config.model).toBeUndefined();
+      expect(config.instructions).toContain(`## ${type}`);
+    }
+  });
+
+  it('returns a distinct non-empty block per reasoning type', () => {
+    const blocks = [
+      'short-answer',
+      'general-open-ended-objective',
+      'code-explain-open-ended-objective',
+      'code-output-predict-open-ended-objective',
+    ].map((type) => getGradingConfigForType(type).instructions);
+
+    for (const block of blocks) {
+      expect(block).toBeTruthy();
+    }
+    expect(new Set(blocks).size).toBe(blocks.length);
+  });
+
+  it('returns no instructions for non-reasoning or unknown types', () => {
+    for (const type of ['multiple-choice', 'true-false', 'bogus-type']) {
       expect(getGradingConfigForType(type)).toEqual({
         model: undefined,
         instructions: '',
       });
     }
+  });
+});
+
+describe('buildGradingSystemPrompt', () => {
+  it('returns the shared prompt unchanged with no instructions', () => {
+    const prompt = buildGradingSystemPrompt();
+
+    expect(prompt).toBe(buildGradingSystemPrompt(''));
+    expect(prompt).toBe(buildGradingSystemPrompt(undefined));
+    expect(prompt).not.toContain('# TYPE-SPECIFIC INSTRUCTIONS');
+    for (const section of [
+      '# ROLE',
+      '# SECURITY',
+      '# GRADING RULES',
+      '# SCORING',
+      '# REMARKS',
+      '# OUTPUT FORMAT',
+      '# SAMPLE OUTPUT',
+    ]) {
+      expect(prompt).toContain(section);
+    }
+  });
+
+  it('treats whitespace-only instructions as no instructions', () => {
+    expect(buildGradingSystemPrompt('   ')).toBe(buildGradingSystemPrompt());
+  });
+
+  it('inserts the given block before # SCORING', () => {
+    const block = '## custom-type\n        - Custom rule.';
+    const prompt = buildGradingSystemPrompt(block);
+
+    expect(prompt).toContain('# TYPE-SPECIFIC INSTRUCTIONS');
+    expect(prompt).toContain(block);
+    expect(prompt.indexOf('# TYPE-SPECIFIC INSTRUCTIONS')).toBeLessThan(
+      prompt.indexOf('# SCORING'),
+    );
+    expect(prompt.indexOf(block)).toBeLessThan(prompt.indexOf('# SCORING'));
+    // Shared sections after the insertion point survive intact.
+    expect(prompt).toContain('Use only these scores: 0, 4, 7, 9, 10.');
+  });
+});
+
+describe('getReasoningScoreObject homogeneous-type guard', () => {
+  it('rejects questions mixed across types', async () => {
+    const mixedQuestions: ScoreableQuestion[] = [
+      {
+        id: 1,
+        correctAnswer: 'extends',
+        questionType: 'short-answer',
+        questionText: 'Name the keyword.',
+      },
+      {
+        id: 2,
+        correctAnswer: '2',
+        questionType: 'code-output-predict-open-ended-objective',
+        questionText: 'What does this print?',
+      },
+    ];
+
+    await expect(
+      getReasoningScoreObject(mixedQuestions, { '1': 'extends', '2': '2' }),
+    ).rejects.toThrow(/single type/);
   });
 });
