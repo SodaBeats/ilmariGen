@@ -26,8 +26,11 @@ type ReasoningGradingResult = {
 };
 
 const reasoningGradingMock = jest.fn<
-  (questions: unknown[], answers: Record<string, string>) =>
-    Promise<ReasoningGradingResult>
+  (
+    questions: unknown[],
+    answers: Record<string, string>,
+    options?: unknown,
+  ) => Promise<ReasoningGradingResult>
 >();
 const summaryRemarksMock = jest.fn<() => Promise<string>>();
 const withRetryMock = jest.fn<
@@ -37,13 +40,18 @@ const withRetryMock = jest.fn<
   ) => Promise<ReasoningGradingResult>
 >();
 
-jest.unstable_mockModule(
-  '../../services/getReasoningScoreObject.service.js',
-  () => ({
-    getReasoningScoreObject: reasoningGradingMock,
-    parseReasoningScores: jest.fn(),
+jest.unstable_mockModule('../../services/gradeReasoning.js', () => ({
+  getReasoningScoreObject: reasoningGradingMock,
+  // Deterministic stand-in for the real per-type resolver: echoes the type it
+  // was asked about so tests can assert the route passed each call its own
+  // type's config. Model assertions stay env-independent (real resolver env
+  // behavior is covered by unit tests).
+  getGradingConfigForType: (questionType: string) => ({
+    model: undefined,
+    instructions: `stub:${questionType}`,
   }),
-);
+  parseReasoningScores: jest.fn(),
+}));
 
 jest.unstable_mockModule('../../services/summaryRemarks.service.js', () => ({
   getSummaryRemarks: summaryRemarksMock,
@@ -335,15 +343,30 @@ describe('PATCH /api/student/quiz-submit', () => {
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
 
-    // the split: only the 4 reasoning answers reach the LLM grader
-    expect(reasoningGradingMock).toHaveBeenCalledTimes(1);
-    const call = reasoningGradingMock.mock.calls[0];
-    expect(call).toBeDefined();
-    if (!call) throw new Error('grading mock not called');
-    expect(call[0]).toHaveLength(4);
-    expect(Object.keys(call[1])).toHaveLength(4);
-    expect(Object.keys(call[1])).toEqual(
-      expect.arrayContaining([String(genId), String(explainId), String(outputId), String(shortId)]),
+    // the split: each reasoning type is graded in its own concurrent call,
+    // with only that type's question + answer and its own type's config
+    expect(reasoningGradingMock).toHaveBeenCalledTimes(4);
+    const reasoningTypeById: Record<number, string> = {
+      [genId]: 'general-open-ended-objective',
+      [explainId]: 'code-explain-open-ended-objective',
+      [outputId]: 'code-output-predict-open-ended-objective',
+      [shortId]: 'short-answer',
+    };
+    const gradedIds: number[] = [];
+    for (const call of reasoningGradingMock.mock.calls) {
+      const [callQuestions, callAnswers, callOptions] = call;
+      expect(callQuestions).toHaveLength(1);
+      const graded = callQuestions[0] as { id: number; questionType: string };
+      gradedIds.push(graded.id);
+      expect(graded.questionType).toBe(reasoningTypeById[graded.id]);
+      expect(Object.keys(callAnswers)).toEqual([String(graded.id)]);
+      expect(callOptions).toEqual({
+        model: undefined,
+        instructions: `stub:${graded.questionType}`,
+      });
+    }
+    expect([...gradedIds].sort((a, b) => a - b)).toEqual(
+      [genId, explainId, outputId, shortId].sort((a, b) => a - b),
     );
     expect(summaryRemarksMock).toHaveBeenCalledTimes(1);
 
@@ -387,7 +410,16 @@ describe('PATCH /api/student/quiz-submit', () => {
   });
 
   it('500 — withRetry exhaustion safely flags the attempt and persists every answer', async () => {
-    withRetryMock.mockRejectedValueOnce(new Error('LLM unavailable'));
+    // Fail deterministically for exactly one per-type grading label; the other
+    // three types still grade concurrently, but all-or-nothing semantics
+    // discard their scores (see chosen_answer/points assertions below).
+    withRetryMock.mockImplementation(async (fn, options) => {
+      const label = (options as { label?: string } | undefined)?.label;
+      if (label === 'quizSubmit.shortAnswerGrading') {
+        throw new Error('LLM unavailable');
+      }
+      return fn();
+    });
 
     const res = await request(app)
       .patch('/api/student/quiz-submit')
@@ -399,8 +431,29 @@ describe('PATCH /api/student/quiz-submit', () => {
     expect(res.body.message).toBe(
       'Failed to grade open-ended questions. Attempt has been rendered invalid.',
     );
-    expect(withRetryMock).toHaveBeenCalledTimes(1);
-    expect(reasoningGradingMock).not.toHaveBeenCalled();
+    expect(withRetryMock).toHaveBeenCalledTimes(4);
+    expect(
+      withRetryMock.mock.calls.map(
+        (call) => (call[1] as { label?: string } | undefined)?.label,
+      ),
+    ).toEqual(
+      expect.arrayContaining([
+        'quizSubmit.genOpenEndedGrading',
+        'quizSubmit.shortAnswerGrading',
+        'quizSubmit.codeExplainGrading',
+        'quizSubmit.codePredictGrading',
+      ]),
+    );
+    // The 3 succeeding types were graded; the failing type never reached the grader.
+    expect(reasoningGradingMock).toHaveBeenCalledTimes(3);
+    const gradedIds = reasoningGradingMock.mock.calls.map(
+      (call) =>
+        (call[0][0] as { id: number } | undefined)?.id,
+    );
+    expect(gradedIds).toEqual(
+      expect.arrayContaining([genId, explainId, outputId]),
+    );
+    expect(gradedIds).not.toContain(shortId);
 
     // the attempt is marked for manual review and all submitted answers are saved atomically
     const attempt = await attemptRow(failureAttemptId);
@@ -423,10 +476,20 @@ describe('PATCH /api/student/quiz-submit', () => {
     expect(tf.points).toBe(0);
     expect(tf.is_correct).toBe(false);
 
+    const expectedReasoningAnswers: Record<number, string> = {
+      [genId]: 'A closure keeps access to its surrounding scope.',
+      [explainId]: 'It returns [2] by adding one to each element.',
+      [outputId]: '2',
+      [shortId]: 'extends',
+    };
     for (const reasoningId of [genId, explainId, outputId, shortId]) {
       const reasoningRow = rowFor(rows, reasoningId);
       expect(reasoningRow.points).toBe(0);
       expect(reasoningRow.is_correct).toBe(false);
+      // all-or-nothing: real answers persisted even though scores are discarded
+      expect(reasoningRow.chosen_answer).toBe(
+        expectedReasoningAnswers[reasoningId],
+      );
     }
 
     expect(summaryRemarksMock).not.toHaveBeenCalled();
