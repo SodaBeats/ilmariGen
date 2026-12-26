@@ -117,9 +117,6 @@ router.patch(
     }));
     const safeAnswers = { ...answers };
 
-    console.log('safe questions: ', safeQuestions);
-    console.log('safe answers: ', safeAnswers);
-
     // separate reasoning questions (LLM-graded 0-10) to a new array
     const reasoningQuestions = safeQuestions.filter((q: Question) => {
       return isReasoningQuestionType(q.questionType);
@@ -204,9 +201,7 @@ router.patch(
                   getReasoningScoreObject(
                     genOpenEndedQuestions,
                     genOpenEndedAnswers,
-                    getGradingConfigForType(
-                      'general-open-ended-objective',
-                    ),
+                    getGradingConfigForType('general-open-ended-objective'),
                   ),
                 {
                   retries: 1,
