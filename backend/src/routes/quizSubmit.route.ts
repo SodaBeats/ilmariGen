@@ -4,6 +4,7 @@ import { verifyToken } from '../middlewares/auth.middleware.js';
 import { userBasedRateLimiter } from '../middlewares/userBasedRateLimiter.middleware.js';
 import { getScore } from '../services/getScore.service.js';
 import {
+  getGradingConfigForType,
   getReasoningScoreObject,
   type ReasoningGradingResult,
 } from '../services/gradeReasoning.js';
@@ -203,6 +204,9 @@ router.patch(
                   getReasoningScoreObject(
                     genOpenEndedQuestions,
                     genOpenEndedAnswers,
+                    getGradingConfigForType(
+                      'general-open-ended-objective',
+                    ),
                   ),
                 {
                   retries: 1,
@@ -217,6 +221,7 @@ router.patch(
                   getReasoningScoreObject(
                     shortAnswerQuestions,
                     shortAnsAnswers,
+                    getGradingConfigForType('short-answer'),
                   ),
                 {
                   retries: 1,
@@ -231,6 +236,9 @@ router.patch(
                   getReasoningScoreObject(
                     codeExplainQuestions,
                     codeExplainAnswers,
+                    getGradingConfigForType(
+                      'code-explain-open-ended-objective',
+                    ),
                   ),
                 {
                   retries: 1,
@@ -245,6 +253,9 @@ router.patch(
                   getReasoningScoreObject(
                     codePredictQuestions,
                     codePredictAnswers,
+                    getGradingConfigForType(
+                      'code-output-predict-open-ended-objective',
+                    ),
                   ),
                 {
                   retries: 1,

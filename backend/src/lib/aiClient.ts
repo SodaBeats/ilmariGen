@@ -48,6 +48,8 @@ export type ChatCompletionOptions = {
         };
       };
   reasoning_effort?: string;
+  /** Overrides the env `AI_MODEL` for this call only. Empty/omitted = env default. */
+  model?: string;
 };
 
 /**
@@ -167,7 +169,7 @@ export const chatCompletion = async (
   const config = getAiConfig();
   const url = `${config.baseUrl}/chat/completions`;
   const body = JSON.stringify({
-    model: config.model,
+    model: options.model || config.model,
     messages: options.messages,
     ...(options.response_format && {
       response_format: options.response_format,

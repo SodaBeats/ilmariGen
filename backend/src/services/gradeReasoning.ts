@@ -13,6 +13,34 @@ export type ReasoningGradingResult = {
   scores: Record<string, number>;
   remarks: Record<string, string>;
 };
+export type GradingOptions = {
+  /** Per-call model override; omit/undefined = aiClient's env `AI_MODEL` default. */
+  model?: string;
+  /** Per-type prompt appendix. Declared now, consumed in Phase 3. */
+  instructions?: string;
+};
+
+/**
+ * Per-question-type grading config. Only 'short-answer' differs: it routes to
+ * `AI_BACKUP_MODEL` (same provider/endpoint/key, env read at call time), falling
+ * back to `AI_MODEL` when backup is unset/empty/whitespace, and to undefined
+ * (aiClient's built-in default) when both are unset. All other types keep the
+ * untouched default. No cross-model fallback on failure - routing only.
+ */
+export const getGradingConfigForType = (
+  questionType: string,
+): GradingOptions => {
+  if (questionType === 'short-answer') {
+    return {
+      model:
+        process.env.AI_BACKUP_MODEL?.trim() ||
+        process.env.AI_MODEL?.trim() ||
+        undefined,
+      instructions: '',
+    };
+  }
+  return { model: undefined, instructions: '' };
+};
 
 // ---------------------------------------------------------------------------------------------
 //  Variables
@@ -96,11 +124,13 @@ const buildGradingPayload = (
 const gradeBatch = async (
   questions: ScoreableQuestion[],
   answers: Record<string, string>,
+  options?: GradingOptions,
 ): Promise<ReasoningGradingResult> => {
   const formatForLlm = buildGradingPayload(questions, answers);
   const stringifiedFormat = JSON.stringify(formatForLlm, null, 2);
 
   const response = await chatCompletion({
+    model: options?.model,
     response_format: { type: 'json_object' },
     messages: [
       {
@@ -184,9 +214,10 @@ const gradeBatchWithRetry = async (
   questions: ScoreableQuestion[],
   answers: Record<string, string>,
   batchNumber: number,
+  options?: GradingOptions,
 ): Promise<ReasoningGradingResult> => {
   try {
-    return await gradeBatch(questions, answers);
+    return await gradeBatch(questions, answers, options);
   } catch (error: any) {
     console.warn(
       `[getReasoningScoreObject.service] Batch ${batchNumber} failed on first attempt, retrying...`,
@@ -194,7 +225,7 @@ const gradeBatchWithRetry = async (
     );
 
     try {
-      return await gradeBatch(questions, answers);
+      return await gradeBatch(questions, answers, options);
     } catch (retryError: any) {
       console.error(
         `[getReasoningScoreObject.service] Batch ${batchNumber} failed after retry. Aborting grading.`,
@@ -214,6 +245,7 @@ const gradeBatchWithRetry = async (
 export const getReasoningScoreObject = async (
   questions: ScoreableQuestion[],
   answers: Record<string, string> | null,
+  options?: GradingOptions,
 ): Promise<ReasoningGradingResult> => {
   if (!answers || Object.keys(answers).length === 0 || questions.length === 0) {
     return { scores: {}, remarks: {} };
@@ -224,7 +256,12 @@ export const getReasoningScoreObject = async (
   const mergedRemarks: Record<string, string> = {};
 
   for (const [index, batch] of questionBatches.entries()) {
-    const batchScores = await gradeBatchWithRetry(batch, answers, index + 1);
+    const batchScores = await gradeBatchWithRetry(
+      batch,
+      answers,
+      index + 1,
+      options,
+    );
 
     Object.assign(mergedScores, batchScores.scores);
     Object.assign(mergedRemarks, batchScores.remarks);

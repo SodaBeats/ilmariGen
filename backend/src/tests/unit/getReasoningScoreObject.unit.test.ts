@@ -1,4 +1,7 @@
-import { parseReasoningScores } from '../../services/gradeReasoning.js';
+import {
+  getGradingConfigForType,
+  parseReasoningScores,
+} from '../../services/gradeReasoning.js';
 import type { ScoreableQuestion } from '../../services/gradeReasoning.js';
 describe('parseReasoningScores', () => {
   const questions: ScoreableQuestion[] = [
@@ -75,5 +78,85 @@ describe('parseReasoningScores', () => {
     expect(() => parseReasoningScores(rawParsed, questions)).toThrow(
       /unexpected format/i,
     );
+  });
+});
+
+describe('getGradingConfigForType', () => {
+  const ENV_KEYS = ['AI_MODEL', 'AI_BACKUP_MODEL'] as const;
+  let savedEnv: Record<string, string | undefined>;
+
+  beforeEach(() => {
+    savedEnv = {};
+    for (const key of ENV_KEYS) {
+      savedEnv[key] = process.env[key];
+      delete process.env[key];
+    }
+  });
+
+  afterEach(() => {
+    for (const key of ENV_KEYS) {
+      const value = savedEnv[key];
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
+  });
+
+  it('routes short-answer to AI_BACKUP_MODEL when set', () => {
+    process.env.AI_BACKUP_MODEL = 'backup-model';
+    process.env.AI_MODEL = 'primary-model';
+
+    expect(getGradingConfigForType('short-answer')).toEqual({
+      model: 'backup-model',
+      instructions: '',
+    });
+  });
+
+  it('falls back to AI_MODEL when AI_BACKUP_MODEL is unset', () => {
+    process.env.AI_MODEL = 'primary-model';
+
+    expect(getGradingConfigForType('short-answer').model).toBe(
+      'primary-model',
+    );
+  });
+
+  it('falls back to AI_MODEL when AI_BACKUP_MODEL is empty or whitespace', () => {
+    process.env.AI_MODEL = 'primary-model';
+
+    process.env.AI_BACKUP_MODEL = '';
+    expect(getGradingConfigForType('short-answer').model).toBe(
+      'primary-model',
+    );
+
+    process.env.AI_BACKUP_MODEL = '   ';
+    expect(getGradingConfigForType('short-answer').model).toBe(
+      'primary-model',
+    );
+  });
+
+  it('resolves to undefined when both backup and AI_MODEL are unset', () => {
+    expect(getGradingConfigForType('short-answer')).toEqual({
+      model: undefined,
+      instructions: '',
+    });
+  });
+
+  it('keeps the default model for every other type regardless of backup', () => {
+    process.env.AI_BACKUP_MODEL = 'backup-model';
+    process.env.AI_MODEL = 'primary-model';
+
+    for (const type of [
+      'general-open-ended-objective',
+      'code-explain-open-ended-objective',
+      'code-output-predict-open-ended-objective',
+      'multiple-choice',
+    ]) {
+      expect(getGradingConfigForType(type)).toEqual({
+        model: undefined,
+        instructions: '',
+      });
+    }
   });
 });
