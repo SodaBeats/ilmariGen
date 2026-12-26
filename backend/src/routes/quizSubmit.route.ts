@@ -141,13 +141,20 @@ router.patch(
             safeAnswers[q.id.toString()] ?? '';
           delete safeAnswers[q.id.toString()];
           break;
-        default:
+        case 'general-open-ended-objective':
           genOpenEndedAnswers[q.id.toString()] =
             safeAnswers[q.id.toString()] ?? '';
           delete safeAnswers[q.id.toString()];
           break;
       }
     }
+
+    reasoningQuestionsAnswers = {
+      ...genOpenEndedAnswers,
+      ...shortAnsAnswers,
+      ...codeExplainAnswers,
+      ...codePredictAnswers,
+    };
 
     // separate normal (exact-match, 1 pt) questions to a new array
     const normalQuestions = safeQuestions.filter((q: Question) => {
@@ -184,14 +191,83 @@ router.patch(
 
     if (reasoningQuestions.length > 0) {
       try {
-        reasoningQuestionsScoreObject = await withRetry(
-          () =>
-            getReasoningScoreObject(
-              reasoningQuestions, // array of question objects
-              reasoningQuestionsAnswers, // { [questionId]: answer }
-            ),
-          { retries: 1, delayMs: 5000, label: 'quizSubmit.reasoningGrading' },
-        );
+        const [
+          genOpenEndedScoreObj,
+          shortAnswerScoreObj,
+          codeExplainScoreObj,
+          codePredictScoreObj,
+        ] = await Promise.all([
+          genOpenEndedQuestions.length > 0
+            ? withRetry(
+                () =>
+                  getReasoningScoreObject(
+                    genOpenEndedQuestions,
+                    genOpenEndedAnswers,
+                  ),
+                {
+                  retries: 1,
+                  delayMs: 5000,
+                  label: 'quizSubmit.genOpenEndedGrading',
+                },
+              )
+            : undefined,
+          shortAnswerQuestions.length > 0
+            ? withRetry(
+                () =>
+                  getReasoningScoreObject(
+                    shortAnswerQuestions,
+                    shortAnsAnswers,
+                  ),
+                {
+                  retries: 1,
+                  delayMs: 5000,
+                  label: 'quizSubmit.shortAnswerGrading',
+                },
+              )
+            : undefined,
+          codeExplainQuestions.length > 0
+            ? withRetry(
+                () =>
+                  getReasoningScoreObject(
+                    codeExplainQuestions,
+                    codeExplainAnswers,
+                  ),
+                {
+                  retries: 1,
+                  delayMs: 5000,
+                  label: 'quizSubmit.codeExplainGrading',
+                },
+              )
+            : undefined,
+          codePredictQuestions.length > 0
+            ? withRetry(
+                () =>
+                  getReasoningScoreObject(
+                    codePredictQuestions,
+                    codePredictAnswers,
+                  ),
+                {
+                  retries: 1,
+                  delayMs: 5000,
+                  label: 'quizSubmit.codePredictGrading',
+                },
+              )
+            : undefined,
+        ]);
+
+        for (const scoreObj of [
+          genOpenEndedScoreObj,
+          shortAnswerScoreObj,
+          codeExplainScoreObj,
+          codePredictScoreObj,
+        ]) {
+          if (!scoreObj) continue;
+          Object.assign(reasoningQuestionsScoreObject.scores, scoreObj.scores);
+          Object.assign(
+            reasoningQuestionsScoreObject.remarks,
+            scoreObj.remarks,
+          );
+        }
       } catch (error: any) {
         console.error(
           '[quizSubmit.route] Reasoning grading failed after retries: ',
