@@ -6,7 +6,7 @@ import { getScore } from '../services/getScore.service.js';
 import {
   getReasoningScoreObject,
   type ReasoningGradingResult,
-} from '../services/getReasoningScoreObject.service.js';
+} from '../services/gradeReasoning.js';
 import { QuizAttemptsRepo } from '../repository/QuizAttemptsRepository.js';
 import { AttemptAnswersRepo } from '../repository/AttemptsAnswersRepo.js';
 import { QuestionsRepository } from '../repository/QuestionsRepository.js';
@@ -29,6 +29,10 @@ router.patch(
     const userId = Number(req.user.id);
     let reasoningQuestionsAnswers: Record<string, string> = {};
     let attemptRemarks = 'Summary Unavailable';
+    let genOpenEndedAnswers: Record<string, string> = {};
+    let shortAnsAnswers: Record<string, string> = {};
+    let codeExplainAnswers: Record<string, string> = {};
+    let codePredictAnswers: Record<string, string> = {};
 
     if (!questions || !answers || !quiz?.id || !attemptId) {
       return res
@@ -112,16 +116,37 @@ router.patch(
     }));
     const safeAnswers = { ...answers };
 
+    console.log('safe questions: ', safeQuestions);
+    console.log('safe answers: ', safeAnswers);
+
     // separate reasoning questions (LLM-graded 0-10) to a new array
     const reasoningQuestions = safeQuestions.filter((q: Question) => {
       return isReasoningQuestionType(q.questionType);
     });
 
-    // separate 'reasoning' answers and delete from 'answers'
+    // separate answers for each question type
     for (const q of reasoningQuestions) {
-      reasoningQuestionsAnswers[q.id.toString()] =
-        safeAnswers[q.id.toString()] ?? '';
-      delete safeAnswers[q.id.toString()];
+      switch (q.questionType) {
+        case 'short-answer':
+          shortAnsAnswers[q.id.toString()] = safeAnswers[q.id.toString()] ?? '';
+          delete safeAnswers[q.id.toString()];
+          break;
+        case 'code-explain-open-ended-objective':
+          codeExplainAnswers[q.id.toString()] =
+            safeAnswers[q.id.toString()] ?? '';
+          delete safeAnswers[q.id.toString()];
+          break;
+        case 'code-output-predict-open-ended-objective':
+          codePredictAnswers[q.id.toString()] =
+            safeAnswers[q.id.toString()] ?? '';
+          delete safeAnswers[q.id.toString()];
+          break;
+        default:
+          genOpenEndedAnswers[q.id.toString()] =
+            safeAnswers[q.id.toString()] ?? '';
+          delete safeAnswers[q.id.toString()];
+          break;
+      }
     }
 
     // separate normal (exact-match, 1 pt) questions to a new array
@@ -136,6 +161,19 @@ router.patch(
         correctAnswer: question.correctAnswer ?? null,
       })),
       safeAnswers,
+    );
+
+    const genOpenEndedQuestions = safeQuestions.filter(
+      (q) => q.questionType === 'general-open-ended-objective',
+    );
+    const shortAnswerQuestions = safeQuestions.filter(
+      (q) => q.questionType === 'short-answer',
+    );
+    const codeExplainQuestions = safeQuestions.filter(
+      (q) => q.questionType === 'code-explain-open-ended-objective',
+    );
+    const codePredictQuestions = safeQuestions.filter(
+      (q) => q.questionType === 'code-output-predict-open-ended-objective',
     );
 
     // get score array for 'reasoning' questions

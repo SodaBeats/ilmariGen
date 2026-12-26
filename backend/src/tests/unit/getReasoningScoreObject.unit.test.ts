@@ -1,5 +1,5 @@
-import { parseReasoningScores } from '../../services/getReasoningScoreObject.service.js';
-import type { ScoreableQuestion } from '../../services/getReasoningScoreObject.service.js';
+import { parseReasoningScores } from '../../services/gradeReasoning.js';
+import type { ScoreableQuestion } from '../../services/gradeReasoning.js';
 describe('parseReasoningScores', () => {
   const questions: ScoreableQuestion[] = [
     {
