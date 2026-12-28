@@ -46,11 +46,11 @@ export const classesApi = {
     });
   },
 
-  findStudent(classId, email) {
+  findStudent(classId, search) {
     return apiRequest(
-      `/api/classes/${classId}/students/find?email=${encodeURIComponent(email)}`,
+      `/api/classes/${classId}/students/find?search=${encodeURIComponent(search)}`,
       {},
-      { fallbackMessage: "Email validation failed" },
+      { fallbackMessage: "Student search failed" },
     );
   },
 };
