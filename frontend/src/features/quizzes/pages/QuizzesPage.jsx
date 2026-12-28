@@ -148,7 +148,13 @@ export function QuizzesPage() {
   const getChanges = (original, draft) => {
     const changes = {};
     for (const key in draft) {
-      if (draft[key] !== original[key]) {
+      // gradingDefaults is a nested object cloned into the editor on mount,
+      // so reference comparison would always report a change; deep-compare it.
+      const unchanged =
+        key === "gradingDefaults"
+          ? JSON.stringify(draft[key]) === JSON.stringify(original[key])
+          : draft[key] === original[key];
+      if (!unchanged) {
         changes[key] = draft[key];
       }
     }

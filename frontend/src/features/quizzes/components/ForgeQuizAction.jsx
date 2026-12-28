@@ -4,6 +4,11 @@ import toast from "react-hot-toast";
 import { useClasses } from "../../classes/api/queries.js";
 import { useCreateQuiz } from "../api/mutations.js";
 import { QuizForgeModal } from "./QuizForgeModal";
+import {
+  APP_GRADING_DEFAULTS,
+  cloneGradingDefaults,
+  validateGradingDefaults,
+} from "../../../lib/gradingDefaults.js";
 
 const EXAM_WORKSTATION_PATH = "/teacher/exam-workstation";
 
@@ -21,6 +26,7 @@ export function ForgeQuizAction({ selectedFile, setQuizMetadata }) {
     selectedClassIds: [],
     studentAccess: [],
     misc: { show_student_summary: false },
+    gradingDefaults: cloneGradingDefaults(APP_GRADING_DEFAULTS),
   });
 
   const location = useLocation();
@@ -42,6 +48,7 @@ export function ForgeQuizAction({ selectedFile, setQuizMetadata }) {
       selectedClassIds: [],
       studentAccess: [],
       misc: { show_student_summary: false },
+      gradingDefaults: cloneGradingDefaults(APP_GRADING_DEFAULTS),
     });
     setIsForgeQuizModalOpen(true);
   };
@@ -73,6 +80,7 @@ export function ForgeQuizAction({ selectedFile, setQuizMetadata }) {
       selectedClassIds: [],
       studentAccess: [],
       misc: { show_student_summary: false },
+      gradingDefaults: cloneGradingDefaults(APP_GRADING_DEFAULTS),
     });
   };
 
@@ -96,6 +104,14 @@ export function ForgeQuizAction({ selectedFile, setQuizMetadata }) {
       toast.error("Max attempts must be a valid number");
       return;
     }
+    const gradingError = validateGradingDefaults(
+      forgeQuizData.gradingDefaults,
+    );
+    if (gradingError) {
+      toast.error(gradingError);
+      return;
+    }
+
     const selectedClassIds = forgeQuizData.selectedClassIds || [];
     const accessibility = selectedClassIds.length > 0 ? "restricted" : "anyone";
 
@@ -115,6 +131,7 @@ export function ForgeQuizAction({ selectedFile, setQuizMetadata }) {
         classIds: selectedClassIds,
         studentAccess: forgeQuizData.studentAccess || [],
         misc: forgeQuizData.misc,
+        gradingDefaults: forgeQuizData.gradingDefaults,
       });
 
       setQuizMetadata(data.quiz);
