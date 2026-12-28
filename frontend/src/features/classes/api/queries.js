@@ -13,13 +13,14 @@ export function useClasses({ enabled = true } = {}) {
   });
 }
 
-/** Debounced-in-the-component email check; errors are validation feedback,
+/** Debounced-in-the-component student search; errors are validation feedback,
     not a global toast. */
-export function useStudentLookup(classId, email, { enabled = true } = {}) {
+export function useStudentLookup(classId, search, { enabled = true } = {}) {
   return useQuery({
-    queryKey: classKeys.studentLookup(classId, email),
-    queryFn: () => classesApi.findStudent(classId, email),
-    enabled: Boolean(classId) && Boolean(email) && enabled,
+    queryKey: classKeys.studentLookup(classId, search),
+    queryFn: () => classesApi.findStudent(classId, search),
+    select: (result) => result?.students ?? [],
+    enabled: Boolean(classId) && Boolean(search) && enabled,
     retry: false,
     meta: { skipGlobalError: true },
   });
