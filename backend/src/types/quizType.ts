@@ -1,3 +1,5 @@
+import type { GradingDefaults } from './gradingType.js';
+
 export enum Accessibility {
   anyone = 'anyone',
   restricted = 'restricted',
@@ -18,4 +20,5 @@ export type Quiz = {
   due_date: Date;
   status: Status;
   misc?: Record<string, unknown>;
+  grading_defaults: GradingDefaults | null;
 };

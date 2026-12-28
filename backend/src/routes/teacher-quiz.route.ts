@@ -41,6 +41,7 @@ router.post(
       due_date: new Date(req.body.dueDate),
       status: req.body.status,
       misc: req.body.misc,
+      grading_defaults: req.body.gradingDefaults,
     };
 
     try {
@@ -629,6 +630,11 @@ router.patch(
             status: req.body.status,
             accessibility: req.body.accessibility,
             misc: req.body.misc, // {show_student_summary: boolean} object
+            // Absent on PATCH = leave stored grading_defaults unchanged;
+            // present (validated complete) replaces the whole object.
+            ...('gradingDefaults' in req.body
+              ? { grading_defaults: req.body.gradingDefaults }
+              : {}),
           };
 
       await db.transaction(async (tx) => {
