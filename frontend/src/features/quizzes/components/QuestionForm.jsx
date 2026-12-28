@@ -1,4 +1,9 @@
 import { isReasoningQuestionType } from "../../../lib/questionTypes.js";
+import {
+  APP_GRADING_DEFAULTS,
+  gradingForType,
+} from "../../../lib/gradingDefaults.js";
+import { RubricEditor } from "./RubricEditor.jsx";
 
 const inputClass =
   "w-full bg-darkslate rounded-md px-3 py-2 text-sm text-inkondark placeholder:text-muted border border-muted/30 focus:outline-none focus:border-accent focus:ring-2 focus:ring-accent/30 transition font-body";
@@ -11,6 +16,7 @@ export function QuestionForm({
   onCancel,
   submitLabel,
   updateDisabled,
+  gradingDefaults = APP_GRADING_DEFAULTS,
 }) {
   return (
     <>
@@ -18,9 +24,16 @@ export function QuestionForm({
         <label className={labelClass}>Question type</label>
         <select
           value={question.questionType}
-          onChange={(e) =>
-            setQuestion({ ...question, questionType: e.target.value })
-          }
+          onChange={(e) => {
+            const questionType = e.target.value;
+            const entry = gradingForType(gradingDefaults, questionType);
+            setQuestion({
+              ...question,
+              questionType,
+              maxPoints: entry.max_points,
+              rubric: entry.rubric,
+            });
+          }}
           className={inputClass}
         >
           <option value="multiple-choice">Multiple choice</option>
@@ -46,6 +59,24 @@ export function QuestionForm({
           }
           className={`${inputClass} h-24 resize-none`}
           placeholder="Enter question..."
+        />
+      </div>
+      <div>
+        <label className={labelClass}>Max points</label>
+        <input
+          type="number"
+          min="1"
+          step="1"
+          value={question.maxPoints ?? ""}
+          disabled={updateDisabled}
+          onChange={(e) =>
+            setQuestion({
+              ...question,
+              maxPoints: Number(e.target.value),
+            })
+          }
+          className={inputClass}
+          placeholder="Enter max points"
         />
       </div>
       {question.questionType === "multiple-choice" && (
@@ -162,6 +193,12 @@ export function QuestionForm({
               placeholder="Enter time in seconds"
             />
           </div>
+          <RubricEditor
+            questionType={question.questionType}
+            value={question.rubric ?? []}
+            disabled={updateDisabled}
+            onChange={(rubric) => setQuestion({ ...question, rubric })}
+          />
         </>
       )}
       <div className="flex space-x-2 mt-4">

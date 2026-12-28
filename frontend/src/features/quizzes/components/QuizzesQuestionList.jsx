@@ -2,6 +2,12 @@
 import React, { useEffect } from "react";
 import { Spinner } from "../../../components/ui/Spinner";
 import { EmptyState } from "../../../components/ui/EmptyState";
+import { isReasoningQuestionType } from "../../../lib/questionTypes.js";
+import {
+  gradingForType,
+  validateQuestionGrading,
+} from "../../../lib/gradingDefaults.js";
+import { RubricEditor } from "./RubricEditor.jsx";
 
 const inputClass =
   "w-full bg-darkslate rounded-md p-2.5 sm:p-3 text-sm text-inkondark border border-muted/30 focus:outline-none focus:border-accent focus:ring-2 focus:ring-accent/30 transition-all font-body";
@@ -26,8 +32,23 @@ export const QuestionList = ({
 
   // Handle opening the editor
   const handleEditClick = (question) => {
-    setEditingQuestion({ ...question }); // Clone to avoid direct mutation
+    // Deep-clone the rubric too: a shallow clone would let editor
+    // keystrokes mutate the cached list row before save/cancel.
+    setEditingQuestion({
+      ...question,
+      rubric: Array.isArray(question.rubric)
+        ? question.rubric.map((criterion) => ({ ...criterion }))
+        : (question.rubric ?? null),
+    });
   };
+
+  const gradingError = editingQuestion
+    ? validateQuestionGrading(
+        editingQuestion.questionType,
+        editingQuestion.maxPoints,
+        editingQuestion.rubric,
+      )
+    : null;
 
   if (isFetching) {
     return (
@@ -86,12 +107,19 @@ export const QuestionList = ({
               <select
                 className={`${inputClass} ${lockedInputClass}`}
                 value={editingQuestion.questionType}
-                onChange={(e) =>
+                onChange={(e) => {
+                  const questionType = e.target.value;
+                  const entry = gradingForType(
+                    selectedQuiz.gradingDefaults,
+                    questionType,
+                  );
                   setEditingQuestion({
                     ...editingQuestion,
-                    questionType: e.target.value,
-                  })
-                }
+                    questionType,
+                    maxPoints: entry.max_points,
+                    rubric: entry.rubric,
+                  });
+                }}
                 disabled={attemptsExist}
               >
                 <option value="multiple-choice">Multiple choice</option>
@@ -196,10 +224,45 @@ export const QuestionList = ({
                 />
               </div>
             )}
+
+            {/* Max points (all types) */}
+            <div>
+              <label htmlFor="question-max-points" className={labelClass}>
+                Max points
+              </label>
+              <input
+                id="question-max-points"
+                type="number"
+                min="1"
+                step="1"
+                className={`${inputClass} ${lockedInputClass}`}
+                value={editingQuestion.maxPoints ?? ""}
+                disabled={attemptsExist}
+                onChange={(e) =>
+                  setEditingQuestion({
+                    ...editingQuestion,
+                    maxPoints: Number(e.target.value),
+                  })
+                }
+              />
+            </div>
+
+            {/* Rubric (reasoning types only) */}
+            {isReasoningQuestionType(editingQuestion.questionType) && (
+              <RubricEditor
+                questionType={editingQuestion.questionType}
+                value={editingQuestion.rubric ?? []}
+                disabled={attemptsExist}
+                onChange={(rubric) =>
+                  setEditingQuestion({ ...editingQuestion, rubric })
+                }
+              />
+            )}
+
             <button
               onClick={() => onUpdateQuestion(selectedQuiz.id, editingQuestion)}
               className="w-full font-display font-bold bg-accept text-inkondark hover:bg-green-600 py-3 rounded-md transition-all mt-4 hover:-translate-y-0.5 active:translate-y-0.5 disabled:cursor-not-allowed disabled:bg-muted disabled:text-ink disabled:hover:bg-muted disabled:hover:translate-y-0 disabled:active:translate-y-0"
-              disabled={attemptsExist}
+              disabled={attemptsExist || Boolean(gradingError)}
             >
               Save changes
             </button>
