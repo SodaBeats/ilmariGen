@@ -48,6 +48,8 @@ export type ChatCompletionOptions = {
         };
       };
   reasoning_effort?: string;
+  /** Passed through only when provided (including 0); omitted = provider default. */
+  temperature?: number;
   /** Overrides the env `AI_MODEL` for this call only. Empty/omitted = env default. */
   model?: string;
 };
@@ -176,6 +178,9 @@ export const chatCompletion = async (
     }),
     ...(options.reasoning_effort && {
       reasoning_effort: options.reasoning_effort,
+    }),
+    ...(options.temperature !== undefined && {
+      temperature: options.temperature,
     }),
   });
 

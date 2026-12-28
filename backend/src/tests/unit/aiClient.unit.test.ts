@@ -154,6 +154,7 @@ describe('chatCompletion request shape', () => {
     await chatCompletion({ messages: MESSAGES });
     expect('response_format' in requestBody(0)).toBe(false);
     expect('reasoning_effort' in requestBody(0)).toBe(false);
+    expect('temperature' in requestBody(0)).toBe(false);
 
     await chatCompletion({
       messages: MESSAGES,
@@ -162,6 +163,13 @@ describe('chatCompletion request shape', () => {
     });
     expect(requestBody(1).response_format).toEqual({ type: 'json_object' });
     expect(requestBody(1).reasoning_effort).toBe('medium');
+    expect('temperature' in requestBody(1)).toBe(false);
+
+    // temperature passes through whenever provided — including 0.
+    await chatCompletion({ messages: MESSAGES, temperature: 1 });
+    expect(requestBody(2).temperature).toBe(1);
+    await chatCompletion({ messages: MESSAGES, temperature: 0 });
+    expect(requestBody(3).temperature).toBe(0);
   });
 
   it('passes a json_schema response_format through unchanged', async () => {
