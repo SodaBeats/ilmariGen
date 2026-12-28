@@ -24,6 +24,7 @@ import { TokenUsageRepo } from '../repository/TokenUsageRepo.js';
 import { schemaProvider } from '../utils/schemaProvider.util.js';
 import { resolveGradingForType } from '../utils/gradingDefaults.util.js';
 import type { GradingDefaults } from '../types/gradingType.js';
+import { isReasoningQuestionType } from '../types/questionType.js';
 
 interface finalMcq {
   question_text: string;
@@ -86,6 +87,10 @@ router.post(
         option_c: req.body.optionC,
         option_d: req.body.optionD,
         time_limit: req.body.timeLimit,
+        max_points: req.body.maxPoints,
+        rubric: isReasoningQuestionType(req.body.questionType)
+          ? req.body.rubric
+          : null,
       };
 
       const insertedQuestion =
@@ -443,6 +448,8 @@ router.patch(
         option_b: optionB,
         option_c: optionC,
         option_d: optionD,
+        max_points: req.body.maxPoints,
+        rubric: isReasoningQuestionType(questionType) ? req.body.rubric : null,
       };
 
       const updatedQuestion = await QuestionsRepository.updateQuestion(

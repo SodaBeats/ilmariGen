@@ -114,6 +114,10 @@ router.patch(
       optionB: question.optionB ?? null,
       optionC: question.optionC ?? null,
       optionD: question.optionD ?? null,
+      // Carried for completeness only — scoring still uses today's constants
+      // (part 1 stores max_points/rubric, it does not grade with them), and
+      // rubric is deliberately not forwarded into grading payloads.
+      maxPoints: question.maxPoints ?? undefined,
     }));
     const safeAnswers = { ...answers };
 

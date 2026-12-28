@@ -201,11 +201,15 @@ router.get(
           .json({ success: false, message: 'This quiz has no questions' });
       }
 
+      // Students must never receive rubrics (grading_defaults is likewise
+      // never selected on this path); maxPoints may be sent.
+      const studentQuestions = questions.map(({ rubric: _rubric, ...rest }) => rest);
+
       return res.status(200).json({
         success: true,
         message: 'Quiz Found!',
         quiz: quiz,
-        questions: questions,
+        questions: studentQuestions,
         attemptStart: attemptStart?.start,
         attemptId: attemptStart?.id,
         totalAttempts: quiz.totalAttempts,

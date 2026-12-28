@@ -644,6 +644,16 @@ describe('GET /api/quizzes/questions', () => {
     expect(res.body.success).toBe(true);
     expect(Array.isArray(res.body.questionList)).toBe(true);
     expect(res.body.questionList.length).toBeGreaterThan(0);
+    const seeded = res.body.questionList.find(
+      (q: { id: number }) => q.id === seededQuestionId,
+    );
+    expect(seeded).toEqual(
+      expect.objectContaining({
+        id: seededQuestionId,
+        maxPoints: 1,
+        rubric: null,
+      }),
+    );
   });
 
   it('400 — returns 400 when quizId is missing', async () => {
@@ -1224,13 +1234,18 @@ describe('GET /api/student/quiz-access/:quizToken', () => {
     await db.insert(questions_db).values({
       quiz_id: quizWithDefaults.id,
       question_text: 'Exposure probe question?',
-      question_type: 'multiple-choice',
+      question_type: 'short-answer',
       correct_answer: 'a',
-      option_a: 'A',
-      option_b: 'B',
-      option_c: 'C',
-      option_d: 'D',
       time_limit: 12,
+      max_points: 4,
+      rubric: [
+        {
+          id: 'c1',
+          name: 'Secret criterion',
+          description: 'Secret rubric description.',
+          weight: 100,
+        },
+      ],
     });
 
     try {
@@ -1242,6 +1257,13 @@ describe('GET /api/student/quiz-access/:quizToken', () => {
       expect(res.body.quiz).not.toHaveProperty('gradingDefaults');
       expect(JSON.stringify(res.body)).not.toContain('grading_defaults');
       expect(JSON.stringify(res.body)).not.toContain('Correct term');
+      expect(res.body.questions).toHaveLength(1);
+      expect(res.body.questions[0]).not.toHaveProperty('rubric');
+      expect(res.body.questions[0].maxPoints).toBe(4);
+      expect(JSON.stringify(res.body)).not.toContain('Secret criterion');
+      expect(JSON.stringify(res.body)).not.toContain(
+        'Secret rubric description',
+      );
     } finally {
       await db
         .delete(quizzes_db)

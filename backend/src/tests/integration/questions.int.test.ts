@@ -75,6 +75,8 @@ const validQuestion = () => ({
   optionC: '5',
   optionD: '6',
   timeLimit: 20,
+  maxPoints: 1,
+  rubric: null,
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -142,6 +144,37 @@ afterAll(async () => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 describe('POST /api/questions', () => {
+  const validRubric = () => [
+    {
+      id: 'c1',
+      name: 'Accuracy',
+      description: 'Factually correct.',
+      weight: 100,
+    },
+  ];
+
+  const reasoningQuestion = (overrides: Record<string, unknown> = {}) => ({
+    questionText: 'Manual reasoning probe?',
+    questionType: 'short-answer',
+    correctAnswer: 'Four',
+    timeLimit: 20,
+    maxPoints: 10,
+    rubric: validRubric(),
+    quizId: seededQuizId,
+    ...overrides,
+  });
+
+  const readGradingByText = async (questionText: string) => {
+    const [row] = await db
+      .select({
+        max_points: questions_db.max_points,
+        rubric: questions_db.rubric,
+      })
+      .from(questions_db)
+      .where(eq(questions_db.question_text, questionText));
+    return row;
+  };
+
   it('201 — creates a question linked to an owned quiz', async () => {
     const res = await request(app)
       .post('/api/questions')
@@ -150,6 +183,134 @@ describe('POST /api/questions', () => {
 
     expect(res.status).toBe(201);
     expect(res.body.success).toBe(true);
+  });
+
+  it('201 — manual MC question stores maxPoints with a null rubric (rubric may be omitted)', async () => {
+    const { rubric: _omitted, ...withoutRubric } = validQuestion();
+    const res = await request(app)
+      .post('/api/questions')
+      .set(authHeader(teacherToken))
+      .send({
+        ...withoutRubric,
+        questionText: 'Manual MC grading probe?',
+        maxPoints: 2,
+        quizId: seededQuizId,
+      });
+
+    expect(res.status).toBe(201);
+    expect(await readGradingByText('Manual MC grading probe?')).toEqual({
+      max_points: 2,
+      rubric: null,
+    });
+  });
+
+  it('201 — manual reasoning question stores its rubric verbatim', async () => {
+    const rubric = validRubric();
+    const res = await request(app)
+      .post('/api/questions')
+      .set(authHeader(teacherToken))
+      .send(reasoningQuestion({ rubric }));
+
+    expect(res.status).toBe(201);
+    expect(await readGradingByText('Manual reasoning probe?')).toEqual({
+      max_points: 10,
+      rubric,
+    });
+  });
+
+  it('400 — rejects a multiple-choice question carrying a rubric', async () => {
+    const res = await request(app)
+      .post('/api/questions')
+      .set(authHeader(teacherToken))
+      .send(
+        reasoningQuestion({
+          questionText: 'MC rubric probe?',
+          questionType: 'multiple-choice',
+          maxPoints: 1,
+        }),
+      );
+
+    expect(res.status).toBe(400);
+  });
+
+  it('400 — rejects a reasoning question with a null rubric', async () => {
+    const res = await request(app)
+      .post('/api/questions')
+      .set(authHeader(teacherToken))
+      .send(reasoningQuestion({ rubric: null }));
+
+    expect(res.status).toBe(400);
+  });
+
+  it('400 — rejects a reasoning rubric whose weights do not total 100', async () => {
+    const res = await request(app)
+      .post('/api/questions')
+      .set(authHeader(teacherToken))
+      .send(
+        reasoningQuestion({
+          rubric: [
+            {
+              id: 'c1',
+              name: 'Accuracy',
+              description: 'Factually correct.',
+              weight: 99,
+            },
+          ],
+        }),
+      );
+
+    expect(res.status).toBe(400);
+  });
+
+  it('400 — rejects a reasoning rubric with duplicate criterion ids', async () => {
+    const res = await request(app)
+      .post('/api/questions')
+      .set(authHeader(teacherToken))
+      .send(
+        reasoningQuestion({
+          rubric: [
+            {
+              id: 'c1',
+              name: 'Accuracy',
+              description: 'Factually correct.',
+              weight: 50,
+            },
+            {
+              id: 'c1',
+              name: 'Clarity',
+              description: 'Clearly stated.',
+              weight: 50,
+            },
+          ],
+        }),
+      );
+
+    expect(res.status).toBe(400);
+  });
+
+  it.each([0, 1.5])('400 — rejects manual create with maxPoints=%p', async (maxPoints) => {
+    const res = await request(app)
+      .post('/api/questions')
+      .set(authHeader(teacherToken))
+      .send(
+        reasoningQuestion({
+          questionText: `Bad max points ${maxPoints}?`,
+          maxPoints,
+        }),
+      );
+
+    expect(res.status).toBe(400);
+  });
+
+  it('400 — rejects manual create when maxPoints is omitted', async () => {
+    const { maxPoints: _omitted, ...withoutMaxPoints } = reasoningQuestion();
+
+    const res = await request(app)
+      .post('/api/questions')
+      .set(authHeader(teacherToken))
+      .send(withoutMaxPoints);
+
+    expect(res.status).toBe(400);
   });
 
   it('404 — rejects a quizId that does not belong to this user', async () => {
@@ -467,6 +628,25 @@ describe('GET /api/questions', () => {
     expect(res.body.length).toBeGreaterThan(0);
   });
 
+  it('200 — teacher read includes maxPoints and rubric', async () => {
+    const res = await request(app)
+      .get(`/api/questions?quizId=${seededQuizId}`)
+      .set(authHeader(teacherToken));
+
+    expect(res.status).toBe(200);
+    const seeded = res.body.find(
+      (q: { id: number }) => q.id === seededQuestionId,
+    );
+    // Direct-DB seeded row: column defaults apply (max_points 1, rubric null).
+    expect(seeded).toEqual(
+      expect.objectContaining({
+        id: seededQuestionId,
+        maxPoints: 1,
+        rubric: null,
+      }),
+    );
+  });
+
   it('404 — returns 404 for a quizId that does not exist', async () => {
     const res = await request(app)
       .get('/api/questions?quizId=999999')
@@ -513,6 +693,8 @@ describe('PATCH /api/questions/:id', () => {
       optionD: 'D option',
       quizId: seededQuizId,
       timeLimit: 122,
+      maxPoints: 3,
+      rubric: null,
     };
 
     const res = await request(app)
@@ -522,6 +704,109 @@ describe('PATCH /api/questions/:id', () => {
 
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
+  });
+
+  const readGradingById = async (id: number) => {
+    const [row] = await db
+      .select({
+        max_points: questions_db.max_points,
+        rubric: questions_db.rubric,
+      })
+      .from(questions_db)
+      .where(eq(questions_db.id, id));
+    return row;
+  };
+
+  const seedSiblingQuestion = async () => {
+    const [sibling] = await db
+      .insert(questions_db)
+      .values({
+        quiz_id: seededQuizId,
+        question_text: 'Sibling grading probe?',
+        question_type: 'multiple-choice',
+        correct_answer: 'a',
+        option_a: 'A',
+        option_b: 'B',
+        option_c: 'C',
+        option_d: 'D',
+        time_limit: 20,
+        max_points: 3,
+        rubric: null,
+      })
+      .returning();
+    if (!sibling) throw new Error('Failed to seed sibling question');
+    return sibling;
+  };
+
+  it('200 — PATCH /api/questions/:id updates only that question grading', async () => {
+    const sibling = await seedSiblingQuestion();
+
+    try {
+      const res = await request(app)
+        .patch(`/api/questions/${seededQuestionId}`)
+        .set(authHeader(teacherToken))
+        .send({
+          ...validQuestion(),
+          questionType: 'multiple-choice',
+          maxPoints: 4,
+          rubric: null,
+        });
+
+      expect(res.status).toBe(200);
+      expect(await readGradingById(seededQuestionId)).toEqual({
+        max_points: 4,
+        rubric: null,
+      });
+      expect(await readGradingById(sibling.id)).toEqual({
+        max_points: 3,
+        rubric: null,
+      });
+    } finally {
+      await db
+        .delete(questions_db)
+        .where(eq(questions_db.id, sibling.id));
+    }
+  });
+
+  it('200 — PATCH /api/quizzes/:quizId/question/:questionId updates only that question grading', async () => {
+    const sibling = await seedSiblingQuestion();
+    const rubric = [
+      {
+        id: 'c1',
+        name: 'Accuracy',
+        description: 'Factually correct.',
+        weight: 100,
+      },
+    ];
+
+    try {
+      const res = await request(app)
+        .patch(
+          `/api/quizzes/${seededQuizId}/question/${seededQuestionId}`,
+        )
+        .set(authHeader(teacherToken))
+        .send({
+          ...validQuestion(),
+          questionType: 'short-answer',
+          correctAnswer: 'Four',
+          maxPoints: 9,
+          rubric,
+        });
+
+      expect(res.status).toBe(200);
+      expect(await readGradingById(seededQuestionId)).toEqual({
+        max_points: 9,
+        rubric,
+      });
+      expect(await readGradingById(sibling.id)).toEqual({
+        max_points: 3,
+        rubric: null,
+      });
+    } finally {
+      await db
+        .delete(questions_db)
+        .where(eq(questions_db.id, sibling.id));
+    }
   });
 
   it('404 — returns 404 for a non-existent question', async () => {

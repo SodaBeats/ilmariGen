@@ -568,6 +568,10 @@ router.patch(
         option_b: req.body.optionB,
         option_c: req.body.optionC,
         option_d: req.body.optionD,
+        max_points: req.body.maxPoints,
+        rubric: isReasoningQuestionType(req.body.questionType)
+          ? req.body.rubric
+          : null,
       };
 
       const updatedQuestion = await QuestionsRepository.updateQuestionReturning(
