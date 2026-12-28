@@ -43,6 +43,8 @@ export const questions_db = pgTable('questions_db', {
   option_b: text('option_b'),
   option_c: text('option_c'),
   option_d: text('option_d'),
+  rubric: jsonb('rubric'), // null for multiple choice
+  max_points: integer('max_points').default(1).notNull(),
   created_at: timestamp('created_at').defaultNow().notNull(),
 });
 
@@ -94,6 +96,7 @@ export const quizzes_db = pgTable(
       .default('anyone')
       .notNull(),
     misc: jsonb('misc').default({ show_student_summary: false }).notNull(),
+    grading_defaults: jsonb('grading_defaults'),
     status: text('status').notNull().default('draft'),
     due_date: timestamp('due_date', { withTimezone: true }).notNull(),
     created_at: timestamp('created_at').defaultNow().notNull(),
@@ -110,8 +113,16 @@ export const quiz_attempts_db = pgTable('quiz_attempts_db', {
     .references(() => users.id, { onDelete: 'cascade' })
     .notNull(),
   score: integer('score').default(0),
-  raw_score: integer('raw_score').default(0),
-  max_possible_score: integer('max_possible_score').default(0),
+  raw_score: numeric('raw_score', {
+    precision: 7,
+    scale: 2,
+    mode: 'number',
+  }).default(0),
+  max_possible_score: numeric('max_possible_score', {
+    precision: 7,
+    scale: 2,
+    mode: 'number',
+  }).default(0),
   status: text('status').default('completed'), // 'in-progress' or 'completed',
   attempt_remarks: text('attempt_remarks').default('none'),
   expires_at: timestamp('expires_at', { withTimezone: true }),
@@ -138,7 +149,17 @@ export const attempt_answers_db = pgTable(
     correct_answer: text('correct_answer').notNull(),
     is_correct: boolean('is_correct').notNull().default(false),
     remarks: text('remarks'),
-    points: integer('points').default(0),
+    points: numeric('points', {
+      precision: 5,
+      scale: 2,
+      mode: 'number',
+    }).default(0),
+    criteria_results: jsonb('criteria_results'), // [{ criterion_id, name, weight, level, reason }]
+    grading_status: text('grading_status', {
+      enum: ['pending', 'graded', 'failed'],
+    })
+      .default('graded')
+      .notNull(),
     created_at: timestamp('created_at').defaultNow().notNull(),
   },
   (table) => [
