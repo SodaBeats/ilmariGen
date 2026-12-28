@@ -33,6 +33,8 @@ export const QuestionsRepository = {
       optionB: questions_db.option_b,
       optionC: questions_db.option_c,
       optionD: questions_db.option_d,
+      maxPoints: questions_db.max_points,
+      rubric: questions_db.rubric,
     });
     return insert.length > 0 ? insert : null;
   },
