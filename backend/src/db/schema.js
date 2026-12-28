@@ -13,6 +13,7 @@ import {
   primaryKey,
   date,
   jsonb,
+  numeric,
 } from 'drizzle-orm/pg-core';
 import { sql, relations } from 'drizzle-orm';
 

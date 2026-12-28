@@ -6,6 +6,22 @@ import { attempt_answers_db, questions_db } from '../db/schema.js';
 
 type AttemptAnswersInsertData = InferInsertModel<typeof attempt_answers_db>;
 
+export type CriterionResultRow = {
+  criterion_id: string;
+  name: string;
+  weight: number;
+  level: string;
+  reason: string;
+};
+
+export type AnswerGradingUpdate = {
+  points: number | null;
+  criteria_results: CriterionResultRow[] | null;
+  grading_status: 'graded' | 'failed' | 'pending';
+  is_correct: boolean;
+  remarks: string | null;
+};
+
 export const AttemptAnswersRepo = {
   
   //record what answer user chose for a question
@@ -17,6 +33,27 @@ export const AttemptAnswersRepo = {
       .onConflictDoNothing({
         target: [attempt_answers_db.attempt_id, attempt_answers_db.question_id]
       });
+  },
+
+  //record the grading outcome for one already-saved answer row (called
+  //per answer as rubric grading completes — never inside a transaction
+  //that spans AI calls)
+  async updateAnswerGrading(
+    attemptId: number,
+    questionId: number,
+    data: AnswerGradingUpdate,
+  ) {
+    const [updated] = await db
+      .update(attempt_answers_db)
+      .set(data)
+      .where(
+        and(
+          eq(attempt_answers_db.attempt_id, attemptId),
+          eq(attempt_answers_db.question_id, questionId),
+        ),
+      )
+      .returning({ id: attempt_answers_db.id });
+    return updated ?? null;
   },
 
   //one attempt's answers joined with their question definitions, in
@@ -31,6 +68,7 @@ export const AttemptAnswersRepo = {
         optionB: questions_db.option_b,
         optionC: questions_db.option_c,
         optionD: questions_db.option_d,
+        maxPoints: questions_db.max_points,
         chosenAnswer: attempt_answers_db.chosen_answer,
         // snapshot taken at submit time — never read questions_db.correct_answer,
         // which the teacher may have edited since

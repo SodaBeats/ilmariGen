@@ -350,8 +350,7 @@ router.get(
         correctAnswer: row.correctAnswer,
         isCorrect: row.isCorrect,
         points: row.points ?? 0,
-        // reasoning types are graded 0–10 by quizSubmit; everything else is 1 pt
-        maxPoints: isReasoningQuestionType(row.questionType) ? 10 : 1,
+        maxPoints: row.maxPoints,
         remarks: row.remarks,
       }));
 
