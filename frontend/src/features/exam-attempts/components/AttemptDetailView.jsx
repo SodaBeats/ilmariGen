@@ -95,7 +95,9 @@ function QuestionCard({ question }) {
                 : "bg-red-900/50 text-red-300"
             }`}
           >
-            {question.points}/{question.maxPoints}
+            {question.points == null
+              ? "—"
+              : `${question.points}/${question.maxPoints}`}
           </span>
         </div>
       </div>

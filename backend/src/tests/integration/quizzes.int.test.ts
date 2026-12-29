@@ -1216,7 +1216,7 @@ describe('GET /api/student/quiz-access/:quizToken', () => {
     }
   });
 
-  it('200 — student quiz payload does not expose gradingDefaults', async () => {
+  it('200 — student quiz payload does not expose gradingDefaults, rubric, or model answer', async () => {
     const [quizWithDefaults] = await db
       .insert(quizzes_db)
       .values({
@@ -1235,7 +1235,7 @@ describe('GET /api/student/quiz-access/:quizToken', () => {
       quiz_id: quizWithDefaults.id,
       question_text: 'Exposure probe question?',
       question_type: 'short-answer',
-      correct_answer: 'a',
+      correct_answer: 'Secret model answer: a closure bundles its scope.',
       time_limit: 12,
       max_points: 4,
       rubric: [
@@ -1259,6 +1259,8 @@ describe('GET /api/student/quiz-access/:quizToken', () => {
       expect(JSON.stringify(res.body)).not.toContain('Correct term');
       expect(res.body.questions).toHaveLength(1);
       expect(res.body.questions[0]).not.toHaveProperty('rubric');
+      expect(res.body.questions[0]).not.toHaveProperty('correctAnswer');
+      expect(JSON.stringify(res.body)).not.toContain('Secret model answer');
       expect(res.body.questions[0].maxPoints).toBe(4);
       expect(JSON.stringify(res.body)).not.toContain('Secret criterion');
       expect(JSON.stringify(res.body)).not.toContain(

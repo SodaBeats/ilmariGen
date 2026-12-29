@@ -9,7 +9,8 @@
 //       a failed question is marked failed (points=null) under a
 //       needs-review attempt while graded siblings keep their results
 //   GET /api/quizzes/:quizId/attempts/:attemptId
-//     — maxPoints reported from stored max_points
+//     — maxPoints reported from stored max_points; a failed row's points
+//       pass through as null (never coerced to 0) with no criteria exposure
 //
 // Hermetic by design: gradeRubricAnswers and getSummaryRemarks are replaced
 // with jest.unstable_mockModule, so no AI API calls are made. ESM imports
@@ -839,5 +840,40 @@ describe('GET /api/quizzes/:quizId/attempts/:attemptId', () => {
     expect(byId(outputId).maxPoints).toBe(10);
     expect(byId(shortId).maxPoints).toBe(10);
     expect(byId(shortId).points).toBe(10);
+  });
+
+  // depends on the 500 test above having persisted the failure attempt's rows
+  it('200 — failed row reports points:null with stored maxPoints, criteria never exposed', async () => {
+    const res = await request(app)
+      .get(`/api/quizzes/${seededQuizId}/attempts/${failureAttemptId}`)
+      .set(authHeader(teacherToken));
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+
+    const byId = (questionId: number) => {
+      const q = res.body.questions.find(
+        (row: { questionId: number }) => row.questionId === questionId,
+      );
+      if (!q) throw new Error(`detail response missing question ${questionId}`);
+      return q as {
+        maxPoints: number;
+        points: number | null;
+        [key: string]: unknown;
+      };
+    };
+
+    const failed = byId(shortId);
+    expect(failed.points).toBeNull(); // never coerced to 0
+    expect(failed.maxPoints).toBe(10);
+    // Store-only decision: grading internals are written but never sent.
+    expect(failed).not.toHaveProperty('criteria_results');
+    expect(failed).not.toHaveProperty('criteriaResults');
+    expect(failed).not.toHaveProperty('grading_status');
+    expect(failed).not.toHaveProperty('gradingStatus');
+
+    // Graded siblings on the same needs-review attempt keep their points.
+    expect(byId(genId).points).toBe(7.6);
+    expect(byId(mcId).points).toBe(3);
   });
 });

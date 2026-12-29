@@ -201,9 +201,14 @@ router.get(
           .json({ success: false, message: 'This quiz has no questions' });
       }
 
-      // Students must never receive rubrics (grading_defaults is likewise
-      // never selected on this path); maxPoints may be sent.
-      const studentQuestions = questions.map(({ rubric: _rubric, ...rest }) => rest);
+      // Students must never receive rubrics or model answers
+      // (grading_defaults is likewise never selected on this path);
+      // maxPoints may be sent. The submit endpoint re-fetches live
+      // questions and only uses submitted ids, so stripping
+      // correctAnswer here is safe.
+      const studentQuestions = questions.map(
+        ({ rubric: _rubric, correctAnswer: _correctAnswer, ...rest }) => rest,
+      );
 
       return res.status(200).json({
         success: true,
@@ -289,6 +294,18 @@ router.get(
         return res.status(200).json({
           success: true,
           status: 'needs-review',
+          score: null,
+          summary: null,
+        });
+      }
+
+      // 'grading' — save-first grading is running synchronously inside the
+      // submit request; surface it exactly like 'in-progress' so the
+      // results page keeps polling until grading finishes or fails.
+      if (attempt.status === 'grading') {
+        return res.status(200).json({
+          success: true,
+          status: 'in-progress',
           score: null,
           summary: null,
         });

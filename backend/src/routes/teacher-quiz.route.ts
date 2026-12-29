@@ -349,7 +349,7 @@ router.get(
         chosenAnswer: row.chosenAnswer,
         correctAnswer: row.correctAnswer,
         isCorrect: row.isCorrect,
-        points: row.points ?? 0,
+        points: row.points, // null for failed answers — never coerced to 0
         maxPoints: row.maxPoints,
         remarks: row.remarks,
       }));

@@ -346,6 +346,26 @@ describe("AttemptDetailView", () => {
     expect(within(panel).getAllByText("Skipped")).toHaveLength(2);
   });
 
+  it("renders — in the points badge when points is null (failed answer)", async () => {
+    examAttemptsApi.attemptDetail.mockResolvedValue({
+      questions: [{ ...SHORT_ROW, points: null, maxPoints: 5 }],
+      attemptRemarks: SUMMARY,
+    });
+
+    renderAt("1");
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Brian Okafor/ }),
+    );
+    const panel = detailRegion();
+    expect(await within(panel).findAllByRole("article")).toHaveLength(1);
+
+    // The badge shows — alone: no "null/5" and no coerced "0/5".
+    expect(within(panel).getByText("—")).toBeInTheDocument();
+    expect(within(panel).queryByText("null/5")).toBeNull();
+    expect(within(panel).queryByText("0/5")).toBeNull();
+    expect(within(panel).queryByText("—/5")).toBeNull();
+  });
+
   it("labels every question type and lists options only where they exist", async () => {
     renderAt("1");
     fireEvent.click(
