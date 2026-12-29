@@ -152,6 +152,7 @@ export const UserQuizzesRepository = {
       status: quizzes_db.status,
       dueDate: quizzes_db.due_date,
       misc: quizzes_db.misc,
+      gradingDefaults: quizzes_db.grading_defaults,
     });
     return quiz ?? null;
   },
@@ -176,6 +177,7 @@ export const UserQuizzesRepository = {
         questionCount: countDistinct(questions_db.id),
         attemptCount: countDistinct(quiz_attempts_db.user_id),
         misc: quizzes_db.misc,
+        gradingDefaults: quizzes_db.grading_defaults,
         // Aggregate class_id integers into a array of numbers
         classIds: sql<number[]>`
         COALESCE(

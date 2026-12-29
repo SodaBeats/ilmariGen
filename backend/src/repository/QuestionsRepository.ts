@@ -33,6 +33,8 @@ export const QuestionsRepository = {
       optionB: questions_db.option_b,
       optionC: questions_db.option_c,
       optionD: questions_db.option_d,
+      maxPoints: questions_db.max_points,
+      rubric: questions_db.rubric,
     });
     return insert.length > 0 ? insert : null;
   },
@@ -71,6 +73,8 @@ export const QuestionsRepository = {
         optionB: questions_db.option_b,
         optionC: questions_db.option_c,
         optionD: questions_db.option_d,
+        maxPoints: questions_db.max_points,
+        rubric: questions_db.rubric,
       });
     return updated ?? null;
   },
@@ -108,6 +112,8 @@ export const QuestionsRepository = {
         optionB: questions_db.option_b,
         optionC: questions_db.option_c,
         optionD: questions_db.option_d,
+        maxPoints: questions_db.max_points,
+        rubric: questions_db.rubric,
       })
       .from(questions_db)
       .where(eq(questions_db.quiz_id, quizId));

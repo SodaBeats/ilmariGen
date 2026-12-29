@@ -11,6 +11,32 @@ import { AddQuestionForm } from "./AddQuestionForm";
 import { UpdateQuestionForm } from "./UpdateQuestionForm";
 import { GenerateSettingsPanel } from "./GenerateSettingsPanel";
 import { TokenUsageLine } from "./TokenUsageLine";
+import {
+  gradingForType,
+  validateQuestionGrading,
+} from "../../../lib/gradingDefaults.js";
+
+// Per-question grading fields ({maxPoints, rubric}) for a type, resolved
+// from the quiz's grading_defaults with app-default fallback.
+function gradingFieldsForType(gradingDefaults, questionType) {
+  const entry = gradingForType(gradingDefaults, questionType);
+  return { maxPoints: entry.max_points, rubric: entry.rubric };
+}
+
+function blankQuestion(quizId, gradingDefaults, questionType) {
+  return {
+    quizId,
+    questionText: "",
+    questionType,
+    optionA: "",
+    optionB: "",
+    optionC: "",
+    optionD: "",
+    correctAnswer: "",
+    timeLimit: 60,
+    ...gradingFieldsForType(gradingDefaults, questionType),
+  };
+}
 
 export function QuestionEditor({
   selectedQuestion,
@@ -22,17 +48,13 @@ export function QuestionEditor({
   const [addMode, setAddMode] = useState(null);
   const [loading, setLoading] = useState(false);
   const [showSourcesDropdown, setShowSourcesDropdown] = useState(false);
-  const [manualQuestion, setManualQuestion] = useState({
-    quizId: quizMetadata?.id,
-    questionText: "",
-    questionType: "multiple-choice",
-    optionA: "",
-    optionB: "",
-    optionC: "",
-    optionD: "",
-    correctAnswer: "",
-    timeLimit: 60,
-  });
+  const [manualQuestion, setManualQuestion] = useState(() =>
+    blankQuestion(
+      quizMetadata?.id,
+      quizMetadata?.gradingDefaults,
+      "multiple-choice",
+    ),
+  );
   const [generateOptions, setGenerateOptions] = useState({
     questionType: "multiple-choice",
     timeLimit: 60,
@@ -44,34 +66,44 @@ export function QuestionEditor({
 
   useEffect(() => {
     if (selectedQuestion) {
+      const selectedType =
+        selectedQuestion.questionType || "multiple-choice";
+      const fallbackGrading = gradingFieldsForType(
+        quizMetadata?.gradingDefaults,
+        selectedType,
+      );
       setManualQuestion({
         id: selectedQuestion.id,
         quizId: selectedQuestion.quizId,
         questionText: selectedQuestion.questionText || "",
-        questionType: selectedQuestion.questionType || "multiple-choice",
+        questionType: selectedType,
         optionA: selectedQuestion.optionA || "",
         optionB: selectedQuestion.optionB || "",
         optionC: selectedQuestion.optionC || "",
         optionD: selectedQuestion.optionD || "",
         correctAnswer: selectedQuestion.correctAnswer || "",
         timeLimit: selectedQuestion.timeLimit || 60,
+        // Stored grading values shown as-is (deep-cloned rubric); defaults
+        // only fill fields that are absent entirely (stale cache rows).
+        maxPoints: selectedQuestion.maxPoints ?? fallbackGrading.maxPoints,
+        rubric: Array.isArray(selectedQuestion.rubric)
+          ? selectedQuestion.rubric.map((criterion) => ({ ...criterion }))
+          : selectedQuestion.rubric !== undefined
+            ? selectedQuestion.rubric
+            : fallbackGrading.rubric,
       });
       setAddMode("edit");
     } else {
-      setManualQuestion({
-        quizId: quizMetadata?.id || null,
-        questionText: "",
-        questionType: "multiple-choice",
-        optionA: "",
-        optionB: "",
-        optionC: "",
-        optionD: "",
-        correctAnswer: "",
-        timeLimit: 60,
-      });
+      setManualQuestion(
+        blankQuestion(
+          quizMetadata?.id || null,
+          quizMetadata?.gradingDefaults,
+          "multiple-choice",
+        ),
+      );
       setAddMode(null);
     }
-  }, [selectedQuestion, quizMetadata?.id]);
+  }, [selectedQuestion, quizMetadata?.id, quizMetadata?.gradingDefaults]);
 
   const createQuestion = useCreateQuestion();
   const updateQuestion = useUpdateQuestion();
@@ -112,28 +144,44 @@ export function QuestionEditor({
       return;
     }
 
+    const gradingError = validateQuestionGrading(
+      manualQuestion.questionType,
+      manualQuestion.maxPoints,
+      manualQuestion.rubric,
+    );
+    if (gradingError) {
+      toast.error(gradingError);
+      return;
+    }
+
     try {
       await createQuestion.mutateAsync(manualQuestion);
       toast.success("Question Added!");
       setSelectedQuestionId(null);
       setAddMode(null);
-      setManualQuestion({
-        quizId: quizMetadata?.id,
-        questionText: "",
-        questionType: manualQuestion.questionType,
-        optionA: "",
-        optionB: "",
-        optionC: "",
-        optionD: "",
-        correctAnswer: "",
-        timeLimit: 60,
-      });
+      setManualQuestion(
+        blankQuestion(
+          quizMetadata?.id,
+          quizMetadata?.gradingDefaults,
+          manualQuestion.questionType,
+        ),
+      );
     } catch (error) {
       console.error(error);
     }
   };
 
   const handleQuestionUpdateSubmit = async () => {
+    const gradingError = validateQuestionGrading(
+      manualQuestion.questionType,
+      manualQuestion.maxPoints,
+      manualQuestion.rubric,
+    );
+    if (gradingError) {
+      toast.error(gradingError);
+      return;
+    }
+
     try {
       await updateQuestion.mutateAsync({
         quizId: quizMetadata?.id,
@@ -176,17 +224,13 @@ export function QuestionEditor({
   const handleManualQuestionCancel = () => {
     setAddMode(null);
     setSelectedQuestionId(null);
-    setManualQuestion({
-      quizId: quizMetadata?.id,
-      questionText: "",
-      questionType: manualQuestion.questionType,
-      optionA: "",
-      optionB: "",
-      optionC: "",
-      optionD: "",
-      correctAnswer: "",
-      timeLimit: 60,
-    });
+    setManualQuestion(
+      blankQuestion(
+        quizMetadata?.id,
+        quizMetadata?.gradingDefaults,
+        manualQuestion.questionType,
+      ),
+    );
   };
 
   const view = loading ? "generate" : addMode;
@@ -225,6 +269,7 @@ export function QuestionEditor({
               setQuestion={setManualQuestion}
               onSubmit={handleManualQuestionSubmit}
               onCancel={handleManualQuestionCancel}
+              gradingDefaults={quizMetadata.gradingDefaults}
             />
           ) : view === "edit" ? (
             <UpdateQuestionForm
@@ -233,6 +278,7 @@ export function QuestionEditor({
               onSubmit={handleQuestionUpdateSubmit}
               onCancel={handleManualQuestionCancel}
               updateDisabled={updateDisabled}
+              gradingDefaults={quizMetadata.gradingDefaults}
             />
           ) : view === "generate" ? (
             <GenerateSettingsPanel

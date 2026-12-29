@@ -2,24 +2,46 @@ import express from 'express';
 import { db } from '../db/db.js';
 import { verifyToken } from '../middlewares/auth.middleware.js';
 import { userBasedRateLimiter } from '../middlewares/userBasedRateLimiter.middleware.js';
-import { getScore } from '../services/getScore.service.js';
+import { scoreExactAnswer } from '../services/getScore.service.js';
 import {
-  getReasoningScoreObject,
-  type ReasoningGradingResult,
-} from '../services/getReasoningScoreObject.service.js';
+  gradeRubricAnswers,
+  getGradingConfigForType,
+  type ScoreableRubricQuestion,
+} from '../services/gradeReasoning.js';
 import { QuizAttemptsRepo } from '../repository/QuizAttemptsRepository.js';
 import { AttemptAnswersRepo } from '../repository/AttemptsAnswersRepo.js';
 import { QuestionsRepository } from '../repository/QuestionsRepository.js';
 import { UserQuizzesRepository } from '../repository/UserQuizzesRepository.js';
 import type { Question } from '../types/questionType.js';
 import { isReasoningQuestionType } from '../types/questionType.js';
+import { validateGradingEntry } from '../utils/gradingDefaults.util.js';
 import { getSummaryRemarks } from '../services/summaryRemarks.service.js';
 import { withRetry } from '../utils/withRetry.util.js';
 
 const router = express.Router();
 
+type ClassifiedKind = 'exact' | 'blank' | 'rubric' | 'invalid-rubric';
+
+type ClassifiedQuestion = {
+  question: Question;
+  answer: string | null;
+  kind: ClassifiedKind;
+  maxPoints: number;
+};
+
+type GradedOutcome = {
+  points: number;
+  isCorrect: boolean;
+  remarks: string | null;
+};
+
 //QUIZ SUBMIT
-//update attempt with score and marked "complete"
+//Save-first flow: claim the attempt (in-progress -> grading) and persist
+//every answer in one short transaction (exact/blank already graded, rubric
+//answers pending), then grade with NO transaction open, persist each
+//outcome, and finalize totals in a last short transaction. Grading failure
+//marks only the affected answers failed (points=null, never 0) and the
+//attempt needs-review.
 router.patch(
   '/',
   verifyToken,
@@ -27,8 +49,6 @@ router.patch(
   async (req, res, next) => {
     const { questions, answers, quiz, attemptId } = req.body;
     const userId = Number(req.user.id);
-    let reasoningQuestionsAnswers: Record<string, string> = {};
-    let attemptRemarks = 'Summary Unavailable';
 
     if (!questions || !answers || !quiz?.id || !attemptId) {
       return res
@@ -109,204 +129,330 @@ router.patch(
       optionB: question.optionB ?? null,
       optionC: question.optionC ?? null,
       optionD: question.optionD ?? null,
+      maxPoints: question.maxPoints ?? undefined,
+      rubric: (question.rubric as Question['rubric']) ?? null,
     }));
     const safeAnswers = { ...answers };
 
-    // separate reasoning questions (LLM-graded 0-10) to a new array
-    const reasoningQuestions = safeQuestions.filter((q: Question) => {
-      return isReasoningQuestionType(q.questionType);
-    });
+    // Classify each question: exact-match (non-reasoning, or reasoning with
+    // no stored rubric), blank rubric (synthesized 0, no AI call), rubric
+    // pending (LLM), or invalid stored rubric (failed without an AI call).
+    const classified: ClassifiedQuestion[] = [];
+    const outcomes = new Map<number, GradedOutcome>();
+    const failedIds = new Set<number>();
 
-    // separate 'reasoning' answers and delete from 'answers'
-    for (const q of reasoningQuestions) {
-      reasoningQuestionsAnswers[q.id.toString()] =
-        safeAnswers[q.id.toString()] ?? '';
-      delete safeAnswers[q.id.toString()];
+    for (const question of safeQuestions) {
+      const rawAnswer = safeAnswers[question.id.toString()];
+      const answer: string | null =
+        typeof rawAnswer === 'string'
+          ? rawAnswer
+          : rawAnswer == null
+            ? null
+            : String(rawAnswer);
+      const maxPoints = question.maxPoints ?? 1;
+      const rubric = question.rubric;
+      const hasRubric = Array.isArray(rubric) && rubric.length > 0;
+      const isBlank = answer === null || answer.trim() === '';
+
+      let kind: ClassifiedKind;
+      if (isReasoningQuestionType(question.questionType) && hasRubric) {
+        const rubricError = validateGradingEntry(question.questionType, {
+          max_points: maxPoints,
+          rubric,
+        });
+        kind =
+          rubricError !== null
+            ? 'invalid-rubric'
+            : isBlank
+              ? 'blank'
+              : 'rubric';
+      } else {
+        kind = 'exact';
+      }
+
+      if (kind === 'exact') {
+        const outcome = scoreExactAnswer(
+          { correctAnswer: question.correctAnswer ?? null, maxPoints },
+          answer,
+        );
+        outcomes.set(question.id, {
+          points: outcome.points,
+          isCorrect: outcome.isCorrect,
+          remarks: null,
+        });
+      } else if (kind === 'blank') {
+        outcomes.set(question.id, {
+          points: 0,
+          isCorrect: false,
+          remarks: 'Blank answer',
+        });
+      } else if (kind === 'invalid-rubric') {
+        failedIds.add(question.id);
+      }
+
+      classified.push({ question, answer, kind, maxPoints });
     }
 
-    // separate normal (exact-match, 1 pt) questions to a new array
-    const normalQuestions = safeQuestions.filter((q: Question) => {
-      return !isReasoningQuestionType(q.questionType);
+    const initialAnswerRows = classified.map((entry) => {
+      const { question, answer, kind } = entry;
+      const base = {
+        quiz_id: quizId,
+        attempt_id: numericAttemptId,
+        user_id: userId,
+        question_id: question.id,
+        chosen_answer: answer,
+        correct_answer: question.correctAnswer ?? '',
+      };
+
+      switch (kind) {
+        case 'exact': {
+          const outcome = outcomes.get(question.id) as GradedOutcome;
+          return {
+            ...base,
+            is_correct: outcome.isCorrect,
+            points: outcome.points,
+            remarks: null,
+            criteria_results: null,
+            grading_status: 'graded' as const,
+          };
+        }
+        case 'blank':
+          return {
+            ...base,
+            is_correct: false,
+            points: 0,
+            remarks: 'Blank answer',
+            criteria_results: (question.rubric ?? []).map((criterion) => ({
+              criterion_id: criterion.id,
+              name: criterion.name,
+              weight: criterion.weight,
+              level: 'unrelated' as const,
+              reason: 'Blank answer',
+            })),
+            grading_status: 'graded' as const,
+          };
+        case 'rubric':
+          return {
+            ...base,
+            is_correct: false,
+            points: null,
+            remarks: null,
+            criteria_results: null,
+            grading_status: 'pending' as const,
+          };
+        case 'invalid-rubric':
+          return {
+            ...base,
+            is_correct: false,
+            points: null,
+            remarks: null,
+            criteria_results: null,
+            grading_status: 'failed' as const,
+          };
+      }
     });
 
-    // get total score for 'multiple-choice' and 'true-false' questions
-    const normalQuestionsScore = getScore(
-      normalQuestions.map((question) => ({
-        ...question,
-        correctAnswer: question.correctAnswer ?? null,
-      })),
-      safeAnswers,
-    );
-
-    // get score array for 'reasoning' questions
-    let reasoningQuestionsScoreObject: ReasoningGradingResult = {
-      scores: {},
-      remarks: {},
-    };
-
-    if (reasoningQuestions.length > 0) {
-      try {
-        reasoningQuestionsScoreObject = await withRetry(
-          () =>
-            getReasoningScoreObject(
-              reasoningQuestions, // array of question objects
-              reasoningQuestionsAnswers, // { [questionId]: answer }
-            ),
-          { retries: 1, delayMs: 5000, label: 'quizSubmit.reasoningGrading' },
+    // Save-first transaction: claim the attempt for grading and persist
+    // every answer. No AI calls inside this transaction.
+    let claimedAttemptId: number | null;
+    try {
+      claimedAttemptId = await db.transaction(async (tx) => {
+        const claimed = await QuizAttemptsRepo.claimAttemptForGrading(
+          quizId,
+          numericAttemptId,
+          userId,
+          tx,
         );
-      } catch (error: any) {
-        console.error(
-          '[quizSubmit.route] Reasoning grading failed after retries: ',
-          error,
-        );
-        try {
-          const formattedAttemptAnswers = normalQuestions.map((q: Question) => {
-            return {
-              quiz_id: quizId,
-              attempt_id: numericAttemptId,
-              user_id: userId,
-              question_id: q.id,
-              chosen_answer: safeAnswers[q.id.toString()] ?? null,
-              correct_answer: q.correctAnswer ?? '',
-              is_correct:
-                (safeAnswers[q.id.toString()] ?? null) === q.correctAnswer,
-              points:
-                (safeAnswers[q.id.toString()] ?? null) === q.correctAnswer
-                  ? 1
-                  : 0,
-            };
-          });
+        if (!claimed) return null;
 
-          const formattedReasoningAttemptAnswers = reasoningQuestions.map(
-            (q: Question) => {
-              return {
-                quiz_id: quizId,
-                attempt_id: numericAttemptId,
-                user_id: userId,
-                question_id: q.id,
-                chosen_answer:
-                  reasoningQuestionsAnswers[q.id.toString()] ?? null,
-                correct_answer: q.correctAnswer ?? '',
-                is_correct: false,
-                remarks: '',
-                points: 0,
-              };
+        await AttemptAnswersRepo.insertAttemptAnswer(initialAnswerRows, tx);
+        return claimed.id;
+      });
+    } catch (error) {
+      return next(error);
+    }
+
+    if (!claimedAttemptId) {
+      return res.status(409).json({
+        success: false,
+        message: 'Attempt is already completed or does not belong to you',
+      });
+    }
+
+    // Grade pending rubric answers (no transaction open). Per type, as
+    // before; outcomes/failures are persisted per answer as each type
+    // returns. A type-level throw marks only that type's questions failed.
+    const pendingRubric = classified.filter((entry) => entry.kind === 'rubric');
+    const rubricTypes = [
+      ...new Set(pendingRubric.map((entry) => entry.question.questionType)),
+    ];
+
+    await Promise.all(
+      rubricTypes.map(async (questionType) => {
+        const typeEntries = pendingRubric.filter(
+          (entry) => entry.question.questionType === questionType,
+        );
+        const persistFailure = async (entry: ClassifiedQuestion) => {
+          failedIds.add(entry.question.id);
+          await AttemptAnswersRepo.updateAnswerGrading(
+            numericAttemptId,
+            entry.question.id,
+            {
+              points: null,
+              criteria_results: null,
+              grading_status: 'failed',
+              is_correct: false,
+              remarks: null,
             },
           );
-          const flaggedAttemptId = await db.transaction(async (tx) => {
-            const updatedAttempt = await QuizAttemptsRepo.updateAttempt(
-              {
-                score: 0,
-                status: 'needs-review',
-                raw_score: 0,
-                max_possible_score: 0,
-                attempt_remarks:
-                  'Automated grading failed. Attempt needs manual review by the teacher.',
-              },
-              quizId,
-              numericAttemptId,
-              userId,
-              tx,
-            );
+        };
 
-            if (!updatedAttempt) return null;
-
-            await AttemptAnswersRepo.insertAttemptAnswer(
-              formattedAttemptAnswers,
-              tx,
-            );
-            await AttemptAnswersRepo.insertAttemptAnswer(
-              formattedReasoningAttemptAnswers,
-              tx,
-            );
-
-            return updatedAttempt.id;
-          });
-
-          if (!flaggedAttemptId) {
-            return res.status(409).json({
-              success: false,
-              message: 'Attempt is already completed or does not belong to you',
-            });
-          }
-        } catch (dbError: any) {
-          console.error(
-            '[quizSubmit.route] Failed to flag attempt as needs-review:',
-            dbError,
+        try {
+          const answersById: Record<string, string> = Object.fromEntries(
+            typeEntries.map((entry) => [
+              entry.question.id.toString(),
+              entry.answer ?? '',
+            ]),
           );
-          return res.status(500).json({
+          const { results, failures } = await withRetry(
+            () =>
+              gradeRubricAnswers(
+                typeEntries.map(
+                  (entry) => entry.question as ScoreableRubricQuestion,
+                ),
+                answersById,
+                getGradingConfigForType(questionType),
+              ),
+            {
+              retries: 1,
+              delayMs: 5000,
+              label: `quizSubmit.rubricGrading.${questionType}`,
+            },
+          );
+          const failureSet = new Set(failures);
+
+          for (const entry of typeEntries) {
+            const outcome = results[entry.question.id.toString()];
+            if (!outcome || failureSet.has(entry.question.id.toString())) {
+              await persistFailure(entry);
+              continue;
+            }
+
+            outcomes.set(entry.question.id, {
+              points: outcome.points,
+              isCorrect: outcome.isCorrect,
+              remarks: outcome.remarks,
+            });
+            await AttemptAnswersRepo.updateAnswerGrading(
+              numericAttemptId,
+              entry.question.id,
+              {
+                points: outcome.points,
+                criteria_results: outcome.criteriaResults,
+                grading_status: 'graded',
+                is_correct: outcome.isCorrect,
+                remarks: outcome.remarks,
+              },
+            );
+          }
+        } catch (error: any) {
+          console.error(
+            `[quizSubmit.route] Rubric grading for ${questionType} failed: `,
+            error?.message ?? error,
+          );
+          for (const entry of typeEntries) {
+            await persistFailure(entry);
+          }
+        }
+      }),
+    );
+
+    if (failedIds.size > 0) {
+      try {
+        const flaggedAttemptId = await db.transaction(async (tx) => {
+          const updated = await QuizAttemptsRepo.finalizeAttemptGrading(
+            {
+              status: 'needs-review',
+              attempt_remarks:
+                'Automated grading failed. Attempt needs manual review by the teacher.',
+            },
+            quizId,
+            numericAttemptId,
+            userId,
+            tx,
+          );
+          return updated?.id ?? null;
+        });
+
+        if (!flaggedAttemptId) {
+          return res.status(409).json({
             success: false,
-            message:
-              'Submission could not be completed. Please try again later.',
+            message: 'Attempt is already completed or does not belong to you',
           });
         }
+      } catch (dbError: any) {
+        console.error(
+          '[quizSubmit.route] Failed to flag attempt as needs-review:',
+          dbError,
+        );
         return res.status(500).json({
           success: false,
           message:
-            'Failed to grade open-ended questions. Attempt has been rendered invalid.',
+            'Submission could not be completed. Please try again later.',
         });
       }
+      return res.status(500).json({
+        success: false,
+        message:
+          'Failed to grade open-ended questions. Attempt has been rendered invalid.',
+      });
     }
 
-    // get total score for 'reasoning' questions
-    const reasoningQuestionsRawScore = Object.values(
-      reasoningQuestionsScoreObject.scores,
-    ).reduce((sum, val) => {
-      const numericVal = typeof val === 'number' ? val : 0;
-      return sum + numericVal;
-    }, 0);
-
-    // calculate max possible score based on question point
-    // (multiple-choice, true-false = 1 pt)
-    // (reasoning types = 10 pts)
-    const maxPossibleScore =
-      normalQuestions.length * 1 + reasoningQuestions.length * 10;
-    const rawScore = normalQuestionsScore + reasoningQuestionsRawScore;
+    // All answers graded: recompute totals from the persisted outcomes
+    // (integer hundredths, so raw_score is exact to 2dp), then summary.
+    let rawHundredths = 0;
+    let maxPossibleScore = 0;
+    for (const entry of classified) {
+      maxPossibleScore += entry.maxPoints;
+      const outcome = outcomes.get(entry.question.id) as GradedOutcome;
+      rawHundredths += Math.round(outcome.points * 100);
+    }
+    const rawScore = rawHundredths / 100;
     const percentileScore =
-      maxPossibleScore > 0
-        ? Math.floor((rawScore / maxPossibleScore) * 100)
-        : 0;
+      maxPossibleScore > 0 ? Math.floor(rawHundredths / maxPossibleScore) : 0;
 
-    const formattedAttemptAnswers = normalQuestions.map((q: Question) => {
+    const toFormattedAnswer = (entry: ClassifiedQuestion) => {
+      const outcome = outcomes.get(entry.question.id) as GradedOutcome;
       return {
         quiz_id: quizId,
         attempt_id: numericAttemptId,
         user_id: userId,
-        question_id: q.id,
-        chosen_answer: safeAnswers[q.id.toString()] ?? null,
-        correct_answer: q.correctAnswer ?? '',
-        is_correct: (safeAnswers[q.id.toString()] ?? null) === q.correctAnswer,
-        points:
-          (safeAnswers[q.id.toString()] ?? null) === q.correctAnswer ? 1 : 0,
+        question_id: entry.question.id,
+        chosen_answer: entry.answer,
+        correct_answer: entry.question.correctAnswer ?? '',
+        is_correct: outcome.isCorrect,
+        points: outcome.points,
+        remarks: outcome.remarks,
       };
-    });
+    };
+    const formattedAttemptAnswers = classified
+      .filter((entry) => !isReasoningQuestionType(entry.question.questionType))
+      .map(toFormattedAnswer);
+    const formattedReasoningAttemptAnswers = classified
+      .filter((entry) => isReasoningQuestionType(entry.question.questionType))
+      .map(toFormattedAnswer);
 
-    const formattedReasoningAttemptAnswers = reasoningQuestions.map(
-      (q: Question) => {
-        const score =
-          reasoningQuestionsScoreObject.scores[q.id.toString()] ?? 0;
-        const remarks =
-          reasoningQuestionsScoreObject.remarks[q.id.toString()] ?? null;
-        return {
-          quiz_id: quizId,
-          attempt_id: numericAttemptId,
-          user_id: userId,
-          question_id: q.id,
-          chosen_answer: reasoningQuestionsAnswers[q.id.toString()] ?? null,
-          correct_answer: q.correctAnswer ?? '',
-          is_correct: score >= 7,
-          remarks,
-          points: score,
-        };
-      },
-    );
-
+    let attemptRemarks = 'Summary Unavailable';
     try {
       attemptRemarks = await getSummaryRemarks({
         formattedAttemptAnswers,
         formattedReasoningAttemptAnswers,
-        normalQuestions,
-        reasoningQuestions,
+        normalQuestions: safeQuestions.filter(
+          (q) => !isReasoningQuestionType(q.questionType),
+        ),
+        reasoningQuestions: safeQuestions.filter((q) =>
+          isReasoningQuestionType(q.questionType),
+        ),
       });
     } catch (error: any) {
       console.error(
@@ -315,36 +461,22 @@ router.patch(
       );
     }
 
-    const formattedData = {
-      score: percentileScore,
-      status: 'completed',
-      raw_score: rawScore,
-      max_possible_score: maxPossibleScore,
-      attempt_remarks: attemptRemarks,
-    };
-
     try {
       const completedAttemptId = await db.transaction(async (tx) => {
-        const updatedAttempt = await QuizAttemptsRepo.updateAttempt(
-          formattedData,
+        const updated = await QuizAttemptsRepo.finalizeAttemptGrading(
+          {
+            score: percentileScore,
+            status: 'completed',
+            raw_score: rawScore,
+            max_possible_score: maxPossibleScore,
+            attempt_remarks: attemptRemarks,
+          },
           quizId,
           numericAttemptId,
           userId,
           tx,
         );
-
-        if (!updatedAttempt) return;
-
-        await AttemptAnswersRepo.insertAttemptAnswer(
-          formattedAttemptAnswers,
-          tx,
-        );
-        await AttemptAnswersRepo.insertAttemptAnswer(
-          formattedReasoningAttemptAnswers,
-          tx,
-        );
-
-        return updatedAttempt.id;
+        return updated?.id ?? null;
       });
 
       if (!completedAttemptId) {
@@ -353,13 +485,13 @@ router.patch(
           message: 'Attempt is already completed or does not belong to you',
         });
       }
-
-      return res
-        .status(200)
-        .json({ success: true, message: 'Attempt received!' });
     } catch (error) {
       return next(error);
     }
+
+    return res
+      .status(200)
+      .json({ success: true, message: 'Attempt received!' });
   },
 );
 

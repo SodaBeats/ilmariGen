@@ -41,6 +41,7 @@ router.post(
       due_date: new Date(req.body.dueDate),
       status: req.body.status,
       misc: req.body.misc,
+      grading_defaults: req.body.gradingDefaults,
     };
 
     try {
@@ -348,9 +349,8 @@ router.get(
         chosenAnswer: row.chosenAnswer,
         correctAnswer: row.correctAnswer,
         isCorrect: row.isCorrect,
-        points: row.points ?? 0,
-        // reasoning types are graded 0–10 by quizSubmit; everything else is 1 pt
-        maxPoints: isReasoningQuestionType(row.questionType) ? 10 : 1,
+        points: row.points, // null for failed answers — never coerced to 0
+        maxPoints: row.maxPoints,
         remarks: row.remarks,
       }));
 
@@ -562,10 +562,15 @@ router.patch(
         question_text: req.body.questionText,
         question_type: req.body.questionType,
         correct_answer: req.body.correctAnswer,
+        time_limit: req.body.timeLimit,
         option_a: req.body.optionA,
         option_b: req.body.optionB,
         option_c: req.body.optionC,
         option_d: req.body.optionD,
+        max_points: req.body.maxPoints,
+        rubric: isReasoningQuestionType(req.body.questionType)
+          ? req.body.rubric
+          : null,
       };
 
       const updatedQuestion = await QuestionsRepository.updateQuestionReturning(
@@ -628,6 +633,11 @@ router.patch(
             status: req.body.status,
             accessibility: req.body.accessibility,
             misc: req.body.misc, // {show_student_summary: boolean} object
+            // Absent on PATCH = leave stored grading_defaults unchanged;
+            // present (validated complete) replaces the whole object.
+            ...('gradingDefaults' in req.body
+              ? { grading_defaults: req.body.gradingDefaults }
+              : {}),
           };
 
       await db.transaction(async (tx) => {

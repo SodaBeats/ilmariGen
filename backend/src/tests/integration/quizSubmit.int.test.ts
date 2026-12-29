@@ -2,17 +2,20 @@
 //
 // Tests for:
 //   PATCH /api/student/quiz-submit
-//     — end-to-end grading of a mixed quiz: exact-match (MC/TF, 1 pt) plus all
-//       four reasoning types (LLM-graded 0–10, correct at ≥ 7, 10 pts each)
-//     — failure semantics: a reasoning-grading failure returns 500 and writes
-//       nothing
+//     — save-first flow: answers are persisted (rubric ones pending, attempt
+//       claimed as 'grading') before any grading; exact-match awards stored
+//       max_points; rubric questions are graded per-criterion (decimal
+//       points); blanks are synthesized as all-unrelated with no AI call;
+//       a failed question is marked failed (points=null) under a
+//       needs-review attempt while graded siblings keep their results
 //   GET /api/quizzes/:quizId/attempts/:attemptId
-//     — maxPoints reported per row (10 for reasoning types, 1 otherwise)
+//     — maxPoints reported from stored max_points; a failed row's points
+//       pass through as null (never coerced to 0) with no criteria exposure
 //
-// Hermetic by design: both LLM layers (getReasoningScoreObject and
-// getSummaryRemarks) are replaced with jest.unstable_mockModule, so no AI API
-// calls are made. ESM imports hoist, so the app / helpers / schema are
-// imported dynamically AFTER the mock registrations below.
+// Hermetic by design: gradeRubricAnswers and getSummaryRemarks are replaced
+// with jest.unstable_mockModule, so no AI API calls are made. ESM imports
+// hoist, so the app / helpers / schema are imported dynamically AFTER the
+// mock registrations below.
 
 import request from 'supertest';
 import { jest } from '@jest/globals';
@@ -20,30 +23,45 @@ import { eq } from 'drizzle-orm';
 
 // ── Mock registrations (before anything imports the app graph) ───────────────
 
-type ReasoningGradingResult = {
-  scores: Record<string, number>;
-  remarks: Record<string, string>;
+type RubricOutcome = {
+  points: number;
+  criteriaResults: Array<{
+    criterion_id: string;
+    name: string;
+    weight: number;
+    level: string;
+    reason: string;
+  }>;
+  remarks: string | null;
+  isCorrect: boolean;
 };
 
-const reasoningGradingMock = jest.fn<
-  (questions: unknown[], answers: Record<string, string>) =>
-    Promise<ReasoningGradingResult>
+const gradeRubricMock = jest.fn<
+  (
+    questions: unknown[],
+    answers: Record<string, string>,
+    options?: unknown,
+  ) => Promise<{ results: Record<string, RubricOutcome>; failures: string[] }>
 >();
 const summaryRemarksMock = jest.fn<() => Promise<string>>();
 const withRetryMock = jest.fn<
   (
-    fn: () => Promise<ReasoningGradingResult>,
+    fn: () => Promise<unknown>,
     options?: unknown,
-  ) => Promise<ReasoningGradingResult>
+  ) => Promise<unknown>
 >();
 
-jest.unstable_mockModule(
-  '../../services/getReasoningScoreObject.service.js',
-  () => ({
-    getReasoningScoreObject: reasoningGradingMock,
-    parseReasoningScores: jest.fn(),
+jest.unstable_mockModule('../../services/gradeReasoning.js', () => ({
+  gradeRubricAnswers: gradeRubricMock,
+  // Deterministic stand-in for the real per-type resolver: echoes the type it
+  // was asked about so tests can assert the route passed each call its own
+  // type's config. Model assertions stay env-independent (real resolver env
+  // behavior is covered by unit tests).
+  getGradingConfigForType: (questionType: string) => ({
+    model: undefined,
+    instructions: `stub:${questionType}`,
   }),
-);
+}));
 
 jest.unstable_mockModule('../../services/summaryRemarks.service.js', () => ({
   getSummaryRemarks: summaryRemarksMock,
@@ -77,22 +95,89 @@ let outputId: number; // code-output-predict-open-ended-objective
 let shortId: number; // short-answer
 
 let successAttemptId: number; // completed by the 200 test
-let failureAttemptId: number; // flagged for manual review by the 500 test
+let failureAttemptId: number; // needs-review (one failed question) test
 let deadlineAttemptId: number;
 let mismatchAttemptId: number;
 let duplicateAttemptId: number;
+let blankAttemptId: number;
 
 const SUMMARY =
   'Strengths:\n• Covered the basics.\n\nGaps:\n• Missed edge cases.\n\nSuggested next steps:\n• Review the missed topics.';
 
-// Fixed grading outcome for the four reasoning questions.
-const REASONING_SCORES: Record<string, number> = {}; // filled in beforeAll
-const REASONING_REMARKS: Record<string, string> = {}; // filled in beforeAll
+// Seeded rubrics (stored on the questions in beforeAll).
+const GEN_RUBRIC = [
+  { id: 'c1', name: 'Accuracy', description: 'Factually correct.', weight: 60 },
+  { id: 'c2', name: 'Reasoning', description: 'Explains why.', weight: 40 },
+];
+const EXPLAIN_RUBRIC = [
+  { id: 'c1', name: 'Accuracy', description: 'Describes behavior correctly.', weight: 50 },
+  { id: 'c2', name: 'Coverage', description: 'Covers key steps.', weight: 50 },
+];
+const OUTPUT_RUBRIC = [
+  { id: 'c1', name: 'Exact output', description: 'Matches expected output.', weight: 100 },
+];
+const SHORT_RUBRIC = [
+  { id: 'c1', name: 'Correct answer', description: 'The correct term.', weight: 100 },
+];
 
-// 8 + 7 + 5 + 10 = 30 reasoning; MC 'a' correct (1) + TF wrong (0)
-const EXPECTED_RAW_SCORE = 31;
-const EXPECTED_MAX_SCORE = 2 * 1 + 4 * 10; // 42
-const EXPECTED_PERCENTILE = Math.floor((EXPECTED_RAW_SCORE / EXPECTED_MAX_SCORE) * 100); // 73
+// Fixed per-question outcomes the mock grader returns (the real points
+// formula is unit-tested; here the route's recomputation is what matters).
+const outcomeFor = (questionId: number): RubricOutcome => {
+  switch (questionId) {
+    case genId:
+      return {
+        points: 7.6,
+        criteriaResults: [
+          { criterion_id: 'c1', name: 'Accuracy', weight: 60, level: 'complete', reason: 'Fully met.' },
+          { criterion_id: 'c2', name: 'Reasoning', weight: 40, level: 'partly_wrong', reason: 'Thin explanation.' },
+        ],
+        remarks: 'Thin explanation.',
+        isCorrect: true, // 7.6 >= 70% of 10
+      };
+    case explainId:
+      return {
+        points: 5,
+        criteriaResults: [
+          { criterion_id: 'c1', name: 'Accuracy', weight: 50, level: 'complete', reason: 'Covers mapping.' },
+          { criterion_id: 'c2', name: 'Coverage', weight: 50, level: 'unrelated', reason: 'Misses result.' },
+        ],
+        remarks: 'Misses result.',
+        isCorrect: false,
+      };
+    case outputId:
+      return {
+        points: 9,
+        criteriaResults: [
+          { criterion_id: 'c1', name: 'Exact output', weight: 100, level: 'minor_gaps', reason: 'Correct value, minor spacing difference.' },
+        ],
+        remarks: 'Correct value, minor spacing difference.',
+        isCorrect: true,
+      };
+    case shortId:
+      return {
+        points: 10,
+        criteriaResults: [
+          { criterion_id: 'c1', name: 'Correct answer', weight: 100, level: 'complete', reason: 'Fully met.' },
+        ],
+        remarks: null,
+        isCorrect: true,
+      };
+    default:
+      throw new Error(`No mock outcome for question ${questionId}`);
+  }
+};
+
+const defaultGradingImpl = async (questions: unknown[]) => ({
+  results: Object.fromEntries(
+    (questions as Array<{ id: number }>).map((q) => [String(q.id), outcomeFor(q.id)]),
+  ),
+  failures: [] as string[],
+});
+
+// MC correct (max 3) + TF wrong (max 2) + 7.6 + 5 + 9 + 10 = 34.6 of 45 → 76%
+const EXPECTED_RAW_SCORE = 34.6;
+const EXPECTED_MAX_SCORE = 45;
+const EXPECTED_PERCENTILE = Math.floor((EXPECTED_RAW_SCORE / EXPECTED_MAX_SCORE) * 100); // 76
 
 const submitBody = (attemptId: number) => ({
   questions: [
@@ -144,8 +229,8 @@ const submitBody = (attemptId: number) => ({
     },
   ],
   answers: {
-    [String(mcId)]: 'a', // correct
-    [String(tfId)]: 'true', // wrong (correct is 'false')
+    [String(mcId)]: 'a', // correct (max 3)
+    [String(tfId)]: 'true', // wrong (correct is 'false', max 2)
     [String(genId)]: 'A closure keeps access to its surrounding scope.',
     [String(explainId)]: 'It returns [2] by adding one to each element.',
     [String(outputId)]: '2',
@@ -194,7 +279,7 @@ beforeAll(async () => {
     .values({
       user_id: teacherId,
       quiz_title: 'grading flow quiz',
-      quiz_description: 'mixed exact-match + reasoning types',
+      quiz_description: 'mixed exact-match + rubric types',
       share_token: generateShareToken(),
       max_attempts: 6,
       status: 'published',
@@ -217,6 +302,8 @@ beforeAll(async () => {
         option_c: 'c',
         option_d: 'd',
         time_limit: 20,
+        max_points: 3,
+        rubric: null,
       },
       {
         quiz_id: seededQuizId,
@@ -224,6 +311,8 @@ beforeAll(async () => {
         question_type: 'true-false',
         correct_answer: 'false',
         time_limit: 10,
+        max_points: 2,
+        rubric: null,
       },
       {
         quiz_id: seededQuizId,
@@ -231,6 +320,8 @@ beforeAll(async () => {
         question_type: 'general-open-ended-objective',
         correct_answer: 'A closure is a function bundled with its lexical scope.',
         time_limit: 60,
+        max_points: 10,
+        rubric: GEN_RUBRIC,
       },
       {
         quiz_id: seededQuizId,
@@ -238,6 +329,8 @@ beforeAll(async () => {
         question_type: 'code-explain-open-ended-objective',
         correct_answer: 'It maps each element to itself plus one, producing [2].',
         time_limit: 60,
+        max_points: 10,
+        rubric: EXPLAIN_RUBRIC,
       },
       {
         quiz_id: seededQuizId,
@@ -245,6 +338,8 @@ beforeAll(async () => {
         question_type: 'code-output-predict-open-ended-objective',
         correct_answer: '2',
         time_limit: 30,
+        max_points: 10,
+        rubric: OUTPUT_RUBRIC,
       },
       {
         quiz_id: seededQuizId,
@@ -252,6 +347,8 @@ beforeAll(async () => {
         question_type: 'short-answer',
         correct_answer: 'extends',
         time_limit: 30,
+        max_points: 10,
+        rubric: SHORT_RUBRIC,
       },
     ])
     .returning();
@@ -268,18 +365,10 @@ beforeAll(async () => {
   outputId = byType('code-output-predict-open-ended-objective').id;
   shortId = byType('short-answer').id;
 
-  REASONING_SCORES[String(genId)] = 8; // ≥ 7 → correct
-  REASONING_SCORES[String(explainId)] = 7; // boundary → correct
-  REASONING_SCORES[String(outputId)] = 5; // < 7 → wrong
-  REASONING_SCORES[String(shortId)] = 10; // perfect → correct
-  REASONING_REMARKS[String(genId)] = 'Good definition.';
-  REASONING_REMARKS[String(explainId)] = 'Mentions the map step.';
-  REASONING_REMARKS[String(outputId)] = 'Misses the assignment.';
-  REASONING_REMARKS[String(shortId)] = '';
-
   const attempts = await db
     .insert(quiz_attempts_db)
     .values([
+      { quiz_id: seededQuizId, user_id: studentId, status: 'in-progress' },
       { quiz_id: seededQuizId, user_id: studentId, status: 'in-progress' },
       { quiz_id: seededQuizId, user_id: studentId, status: 'in-progress' },
       { quiz_id: seededQuizId, user_id: studentId, status: 'in-progress' },
@@ -292,7 +381,8 @@ beforeAll(async () => {
     !attempts[1] ||
     !attempts[2] ||
     !attempts[3] ||
-    !attempts[4]
+    !attempts[4] ||
+    !attempts[5]
   ) {
     throw new Error('Failed to seed attempts');
   }
@@ -301,6 +391,7 @@ beforeAll(async () => {
   deadlineAttemptId = attempts[2].id;
   mismatchAttemptId = attempts[3].id;
   duplicateAttemptId = attempts[4].id;
+  blankAttemptId = attempts[5].id;
 });
 
 afterAll(async () => {
@@ -310,11 +401,8 @@ afterAll(async () => {
 });
 
 beforeEach(() => {
-  reasoningGradingMock.mockReset();
-  reasoningGradingMock.mockResolvedValue({
-    scores: { ...REASONING_SCORES },
-    remarks: { ...REASONING_REMARKS },
-  });
+  gradeRubricMock.mockReset();
+  gradeRubricMock.mockImplementation(defaultGradingImpl);
   summaryRemarksMock.mockReset();
   summaryRemarksMock.mockResolvedValue(SUMMARY);
   withRetryMock.mockReset();
@@ -326,7 +414,42 @@ beforeEach(() => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 describe('PATCH /api/student/quiz-submit', () => {
-  it('200 — grades exact-match and all reasoning types, then persists the attempt', async () => {
+  it('200 — saves pending first, grades rubrics, then persists totals', async () => {
+    // Capture the DB state from inside the first grading call: save-first
+    // means rows already exist (rubric = pending/null, exact = graded)
+    // and the attempt is claimed as 'grading'.
+    let observed:
+      | {
+          status: string;
+          rows: Record<
+            number,
+            { grading_status: string; points: number | null }
+          >;
+        }
+      | undefined;
+    // Every mock call awaits this single snapshot before returning, so no
+    // per-type outcome can be persisted before the snapshot is taken.
+    let observedPromise: Promise<typeof observed> | null = null;
+    gradeRubricMock.mockImplementation(async (questions) => {
+      if (!observedPromise) {
+        observedPromise = (async () => {
+          const attempt = await attemptRow(successAttemptId);
+          const rows = await rowsForAttempt(successAttemptId);
+          return {
+            status: attempt.status ?? '',
+            rows: Object.fromEntries(
+              rows.map((r) => [
+                r.question_id,
+                { grading_status: r.grading_status, points: r.points },
+              ]),
+            ),
+          };
+        })();
+      }
+      observed = await observedPromise;
+      return defaultGradingImpl(questions);
+    });
+
     const res = await request(app)
       .patch('/api/student/quiz-submit')
       .set(authHeader(studentToken))
@@ -335,19 +458,49 @@ describe('PATCH /api/student/quiz-submit', () => {
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
 
-    // the split: only the 4 reasoning answers reach the LLM grader
-    expect(reasoningGradingMock).toHaveBeenCalledTimes(1);
-    const call = reasoningGradingMock.mock.calls[0];
-    expect(call).toBeDefined();
-    if (!call) throw new Error('grading mock not called');
-    expect(call[0]).toHaveLength(4);
-    expect(Object.keys(call[1])).toHaveLength(4);
-    expect(Object.keys(call[1])).toEqual(
-      expect.arrayContaining([String(genId), String(explainId), String(outputId), String(shortId)]),
+    // Save-first proof, captured mid-grading.
+    expect(observed?.status).toBe('grading');
+    expect(observed?.rows[genId]).toEqual({ grading_status: 'pending', points: null });
+    expect(observed?.rows[explainId]).toEqual({ grading_status: 'pending', points: null });
+    expect(observed?.rows[outputId]).toEqual({ grading_status: 'pending', points: null });
+    expect(observed?.rows[shortId]).toEqual({ grading_status: 'pending', points: null });
+    expect(observed?.rows[mcId]).toEqual({ grading_status: 'graded', points: 3 });
+    expect(observed?.rows[tfId]).toEqual({ grading_status: 'graded', points: 0 });
+
+    // One concurrent call per rubric type, carrying the stored rubric +
+    // max_points and only that type's answer.
+    expect(gradeRubricMock).toHaveBeenCalledTimes(4);
+    const rubricById: Record<number, unknown> = {
+      [genId]: GEN_RUBRIC,
+      [explainId]: EXPLAIN_RUBRIC,
+      [outputId]: OUTPUT_RUBRIC,
+      [shortId]: SHORT_RUBRIC,
+    };
+    const gradedIds: number[] = [];
+    for (const call of gradeRubricMock.mock.calls) {
+      const [callQuestions, callAnswers, callOptions] = call;
+      expect(callQuestions).toHaveLength(1);
+      const graded = callQuestions[0] as {
+        id: number;
+        questionType: string;
+        maxPoints: number;
+        rubric: unknown;
+      };
+      gradedIds.push(graded.id);
+      expect(graded.maxPoints).toBe(10);
+      expect(graded.rubric).toEqual(rubricById[graded.id]);
+      expect(Object.keys(callAnswers)).toEqual([String(graded.id)]);
+      expect(callOptions).toEqual({
+        model: undefined,
+        instructions: `stub:${graded.questionType}`,
+      });
+    }
+    expect([...gradedIds].sort((a, b) => a - b)).toEqual(
+      [genId, explainId, outputId, shortId].sort((a, b) => a - b),
     );
     expect(summaryRemarksMock).toHaveBeenCalledTimes(1);
 
-    // attempt row: aggregates + completion
+    // attempt row: recomputed aggregates + completion
     const attempt = await attemptRow(successAttemptId);
     expect(attempt.status).toBe('completed');
     expect(attempt.raw_score).toBe(EXPECTED_RAW_SCORE);
@@ -360,8 +513,10 @@ describe('PATCH /api/student/quiz-submit', () => {
     expect(rows).toHaveLength(6);
 
     const mc = rowFor(rows, mcId);
-    expect(mc.points).toBe(1);
+    expect(mc.points).toBe(3); // stored max_points, not hardcoded 1
     expect(mc.is_correct).toBe(true);
+    expect(mc.grading_status).toBe('graded');
+    expect(mc.criteria_results).toBeNull();
     expect(mc.chosen_answer).toBe('a');
 
     const tf = rowFor(rows, tfId);
@@ -369,25 +524,34 @@ describe('PATCH /api/student/quiz-submit', () => {
     expect(tf.is_correct).toBe(false);
 
     const gen = rowFor(rows, genId);
-    expect(gen.points).toBe(8);
+    expect(gen.points).toBe(7.6);
     expect(gen.is_correct).toBe(true);
-    expect(gen.remarks).toBe('Good definition.');
+    expect(gen.remarks).toBe('Thin explanation.');
+    expect(gen.grading_status).toBe('graded');
+    expect(gen.criteria_results).toEqual(outcomeFor(genId).criteriaResults);
 
     const explain = rowFor(rows, explainId);
-    expect(explain.points).toBe(7);
-    expect(explain.is_correct).toBe(true); // boundary: ≥ 7 counts as correct
+    expect(explain.points).toBe(5);
+    expect(explain.is_correct).toBe(false);
 
     const output = rowFor(rows, outputId);
-    expect(output.points).toBe(5);
-    expect(output.is_correct).toBe(false);
+    expect(output.points).toBe(9);
+    expect(output.is_correct).toBe(true);
 
     const short = rowFor(rows, shortId);
     expect(short.points).toBe(10);
     expect(short.is_correct).toBe(true);
+    expect(short.remarks).toBeNull();
   });
 
-  it('500 — withRetry exhaustion safely flags the attempt and persists every answer', async () => {
-    withRetryMock.mockRejectedValueOnce(new Error('LLM unavailable'));
+  it('500 — one failed question flags needs-review; graded siblings keep results, failed points stay null', async () => {
+    gradeRubricMock.mockImplementation(async (questions) => {
+      const q = questions[0] as { id: number; questionType: string };
+      if (q.questionType === 'short-answer') {
+        return { results: {}, failures: [String(q.id)] };
+      }
+      return defaultGradingImpl(questions);
+    });
 
     const res = await request(app)
       .patch('/api/student/quiz-submit')
@@ -399,10 +563,21 @@ describe('PATCH /api/student/quiz-submit', () => {
     expect(res.body.message).toBe(
       'Failed to grade open-ended questions. Attempt has been rendered invalid.',
     );
-    expect(withRetryMock).toHaveBeenCalledTimes(1);
-    expect(reasoningGradingMock).not.toHaveBeenCalled();
+    expect(withRetryMock).toHaveBeenCalledTimes(4);
+    expect(
+      withRetryMock.mock.calls.map(
+        (call) => (call[1] as { label?: string } | undefined)?.label,
+      ),
+    ).toEqual(
+      expect.arrayContaining([
+        'quizSubmit.rubricGrading.general-open-ended-objective',
+        'quizSubmit.rubricGrading.short-answer',
+        'quizSubmit.rubricGrading.code-explain-open-ended-objective',
+        'quizSubmit.rubricGrading.code-output-predict-open-ended-objective',
+      ]),
+    );
+    expect(gradeRubricMock).toHaveBeenCalledTimes(4);
 
-    // the attempt is marked for manual review and all submitted answers are saved atomically
     const attempt = await attemptRow(failureAttemptId);
     expect(attempt.status).toBe('needs-review');
     expect(attempt.score).toBe(0);
@@ -416,20 +591,78 @@ describe('PATCH /api/student/quiz-submit', () => {
     expect(rows).toHaveLength(6);
 
     const mc = rowFor(rows, mcId);
-    expect(mc.points).toBe(1);
-    expect(mc.is_correct).toBe(true);
+    expect(mc.points).toBe(3);
+    expect(mc.grading_status).toBe('graded');
 
-    const tf = rowFor(rows, tfId);
-    expect(tf.points).toBe(0);
-    expect(tf.is_correct).toBe(false);
+    // Graded siblings are NOT discarded (contrast with the old flow).
+    const gen = rowFor(rows, genId);
+    expect(gen.points).toBe(7.6);
+    expect(gen.grading_status).toBe('graded');
+    expect(gen.criteria_results).toEqual(outcomeFor(genId).criteriaResults);
 
-    for (const reasoningId of [genId, explainId, outputId, shortId]) {
-      const reasoningRow = rowFor(rows, reasoningId);
-      expect(reasoningRow.points).toBe(0);
-      expect(reasoningRow.is_correct).toBe(false);
-    }
+    const explain = rowFor(rows, explainId);
+    expect(explain.points).toBe(5);
+    expect(explain.grading_status).toBe('graded');
+
+    const output = rowFor(rows, outputId);
+    expect(output.points).toBe(9);
+    expect(output.grading_status).toBe('graded');
+
+    const short = rowFor(rows, shortId);
+    expect(short.points).toBeNull(); // never turned into 0
+    expect(short.criteria_results).toBeNull();
+    expect(short.grading_status).toBe('failed');
+    expect(short.is_correct).toBe(false);
+    expect(short.chosen_answer).toBe('extends');
 
     expect(summaryRemarksMock).not.toHaveBeenCalled();
+  });
+
+  it('200 — blank rubric answers are graded 0 without an AI call', async () => {
+    const body = submitBody(blankAttemptId);
+    body.answers[String(genId)] = '   ';
+    body.answers[String(shortId)] = '';
+
+    const res = await request(app)
+      .patch('/api/student/quiz-submit')
+      .set(authHeader(studentToken))
+      .send(body);
+
+    expect(res.status).toBe(200);
+
+    // Only explain + output were sent to the grader.
+    const gradedIds = gradeRubricMock.mock.calls.map(
+      (call) => (call[0][0] as { id: number } | undefined)?.id,
+    );
+    expect(gradedIds).toEqual(
+      expect.arrayContaining([explainId, outputId]),
+    );
+    expect(gradedIds).not.toContain(genId);
+    expect(gradedIds).not.toContain(shortId);
+
+    const rows = await rowsForAttempt(blankAttemptId);
+    const gen = rowFor(rows, genId);
+    expect(gen.points).toBe(0);
+    expect(gen.grading_status).toBe('graded');
+    expect(gen.is_correct).toBe(false);
+    expect(gen.remarks).toBe('Blank answer');
+    expect(gen.criteria_results).toEqual([
+      { criterion_id: 'c1', name: 'Accuracy', weight: 60, level: 'unrelated', reason: 'Blank answer' },
+      { criterion_id: 'c2', name: 'Reasoning', weight: 40, level: 'unrelated', reason: 'Blank answer' },
+    ]);
+
+    const short = rowFor(rows, shortId);
+    expect(short.points).toBe(0);
+    expect(short.criteria_results).toEqual([
+      { criterion_id: 'c1', name: 'Correct answer', weight: 100, level: 'unrelated', reason: 'Blank answer' },
+    ]);
+
+    // MC 3 + explain 5 + output 9 = 17 of 45 → 37%
+    const attempt = await attemptRow(blankAttemptId);
+    expect(attempt.status).toBe('completed');
+    expect(attempt.raw_score).toBe(17);
+    expect(attempt.max_possible_score).toBe(45);
+    expect(attempt.score).toBe(37);
   });
 
   it('409 — rejects a second submission of an already completed attempt', async () => {
@@ -575,12 +808,12 @@ describe('PATCH /api/student/quiz-submit', () => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// GET /api/quizzes/:quizId/attempts/:attemptId  (maxPoints for reasoning rows)
+// GET /api/quizzes/:quizId/attempts/:attemptId  (stored maxPoints per row)
 // ─────────────────────────────────────────────────────────────────────────────
 
 describe('GET /api/quizzes/:quizId/attempts/:attemptId', () => {
   // depends on the 200 test above having persisted the success attempt's rows
-  it('200 — reports maxPoints 10 for reasoning types and 1 for exact-match', async () => {
+  it('200 — reports stored maxPoints per row', async () => {
     const res = await request(app)
       .get(`/api/quizzes/${seededQuizId}/attempts/${successAttemptId}`)
       .set(authHeader(teacherToken));
@@ -598,12 +831,49 @@ describe('GET /api/quizzes/:quizId/attempts/:attemptId', () => {
       return q as { maxPoints: number; points: number };
     };
 
-    expect(byId(mcId).maxPoints).toBe(1);
-    expect(byId(tfId).maxPoints).toBe(1);
+    expect(byId(mcId).maxPoints).toBe(3);
+    expect(byId(mcId).points).toBe(3);
+    expect(byId(tfId).maxPoints).toBe(2);
     expect(byId(genId).maxPoints).toBe(10);
+    expect(byId(genId).points).toBe(7.6);
     expect(byId(explainId).maxPoints).toBe(10);
     expect(byId(outputId).maxPoints).toBe(10);
     expect(byId(shortId).maxPoints).toBe(10);
     expect(byId(shortId).points).toBe(10);
+  });
+
+  // depends on the 500 test above having persisted the failure attempt's rows
+  it('200 — failed row reports points:null with stored maxPoints, criteria never exposed', async () => {
+    const res = await request(app)
+      .get(`/api/quizzes/${seededQuizId}/attempts/${failureAttemptId}`)
+      .set(authHeader(teacherToken));
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+
+    const byId = (questionId: number) => {
+      const q = res.body.questions.find(
+        (row: { questionId: number }) => row.questionId === questionId,
+      );
+      if (!q) throw new Error(`detail response missing question ${questionId}`);
+      return q as {
+        maxPoints: number;
+        points: number | null;
+        [key: string]: unknown;
+      };
+    };
+
+    const failed = byId(shortId);
+    expect(failed.points).toBeNull(); // never coerced to 0
+    expect(failed.maxPoints).toBe(10);
+    // Store-only decision: grading internals are written but never sent.
+    expect(failed).not.toHaveProperty('criteria_results');
+    expect(failed).not.toHaveProperty('criteriaResults');
+    expect(failed).not.toHaveProperty('grading_status');
+    expect(failed).not.toHaveProperty('gradingStatus');
+
+    // Graded siblings on the same needs-review attempt keep their points.
+    expect(byId(genId).points).toBe(7.6);
+    expect(byId(mcId).points).toBe(3);
   });
 });

@@ -4,6 +4,11 @@ import { useNavigate } from "react-router-dom";
 import toast from "react-hot-toast";
 import { toDateTimeLocal } from "../../../util/toDateTimeLocal";
 import { ClassAccessDropdown } from "./ClassAccessDropdown";
+import { GradingDefaultsEditor } from "./GradingDefaultsEditor";
+import {
+  cloneGradingDefaults,
+  gradingDefaultsExceeds100,
+} from "../../../lib/gradingDefaults.js";
 
 const inputClass =
   "w-full bg-darkslate rounded-md p-2.5 text-sm text-inkondark placeholder:text-muted border border-muted/30 focus:outline-none focus:border-accent focus:ring-2 focus:ring-accent/30 transition-all font-body";
@@ -17,8 +22,16 @@ export function QuizzesMetadata({
   classFetchError,
   attemptsExist,
 }) {
-  const [editingQuiz, setEditingQuiz] = useState({ ...quiz });
+  // Deep-clone gradingDefaults (app defaults when the stored value is null)
+  // so editing here can never mutate the cached quiz row.
+  const [editingQuiz, setEditingQuiz] = useState(() => ({
+    ...quiz,
+    gradingDefaults: cloneGradingDefaults(quiz?.gradingDefaults),
+  }));
   const navigate = useNavigate();
+  const gradingExceeds100 = gradingDefaultsExceeds100(
+    editingQuiz.gradingDefaults,
+  );
   const lockedInputClass = attemptsExist ? "opacity-50 cursor-not-allowed" : "";
 
   if (!quiz) {
@@ -214,12 +227,24 @@ export function QuizzesMetadata({
             />
             <span>Allow students to review attempt summary</span>
           </div>
+
+          <div>
+            <label className={labelClass}>Grading defaults</label>
+            <GradingDefaultsEditor
+              value={editingQuiz.gradingDefaults}
+              disabled={attemptsExist}
+              onChange={(gradingDefaults) =>
+                setEditingQuiz((prev) => ({ ...prev, gradingDefaults }))
+              }
+            />
+          </div>
         </div>
 
         {/* Actions */}
         <div className="p-4 space-y-2">
           <button
-            className="btn-primary w-full py-2.5 transition-all text-sm text-inkondark hover:text-accept active:translate-y-0.5"
+            className="btn-primary w-full py-2.5 transition-all text-sm text-inkondark hover:text-accept active:translate-y-0.5 disabled:opacity-50 disabled:cursor-not-allowed"
+            disabled={gradingExceeds100}
             onClick={() => onUpdateQuizMeta(editingQuiz)}
           >
             Save changes

@@ -48,10 +48,11 @@ export function StudentQuizWindow({
     >
       {/* Question Content */}
       <div className="mx-auto flex w-full max-w-4xl flex-1 flex-col px-4 pb-8 sm:px-8 lg:min-h-0 lg:pb-0">
-        {/* Question Part */}
-        <div className="flex min-h-32 flex-col justify-center border-b border-muted/20 py-4 pr-2 sm:py-6 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
+        {/* Question Part — centered via h1 my-auto, not justify-center:
+            justify-center + overflow-y-auto spills tall text over the top */}
+        <div className="flex min-h-32 flex-col border-b border-muted/20 py-4 pr-2 sm:py-6 lg:min-h-0 lg:flex-[5] lg:overflow-y-auto">
           <h1
-            className={`text-xl md:text-2xl font-medium leading-relaxed select-none text-inkondark whitespace-pre-wrap ${
+            className={`my-auto text-xl md:text-2xl font-medium leading-relaxed select-none text-inkondark whitespace-pre-wrap ${
               codeTypes.includes(question.questionType)
                 ? "font-mono text-left"
                 : "text-center"
@@ -62,8 +63,8 @@ export function StudentQuizWindow({
         </div>
 
         {/* Input Part */}
-        <div className="flex flex-none flex-col justify-center py-4 sm:py-6 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
-          <div className="w-full max-w-2xl mx-auto">
+        <div className="flex flex-none flex-col py-4 sm:py-6 lg:min-h-0 lg:flex-[4] lg:overflow-y-auto">
+          <div className="my-auto w-full max-w-2xl mx-auto">
             {/* max-w-2xl keeps buttons from getting too wide on desktop */}
             {question.questionType === "multiple-choice" ? (
               <div className="space-y-2">

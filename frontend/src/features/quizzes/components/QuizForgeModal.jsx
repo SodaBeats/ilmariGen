@@ -1,6 +1,8 @@
 import toast from "react-hot-toast";
 import { ClassAccessibilityDropdown } from "./ClassAccessibilityDropdown";
+import { GradingDefaultsEditor } from "./GradingDefaultsEditor";
 import { Modal } from "../../../components/ui/Modal";
+import { gradingDefaultsExceeds100 } from "../../../lib/gradingDefaults.js";
 
 const labelClass = "block text-sm font-medium text-inkondark mb-1";
 
@@ -14,10 +16,14 @@ export function QuizForgeModal({
   isFetchingClasses,
   classFetchError,
 }) {
+  const gradingExceeds100 = gradingDefaultsExceeds100(
+    forgeQuizData.gradingDefaults,
+  );
+
   return (
     <Modal
       onClose={closeForgeQuizModal}
-      panelClassName="modal-panel border border-muted p-6 w-[500px] max-w-full mx-4"
+      panelClassName="modal-panel border border-muted p-6 w-[500px] max-w-full mx-4 max-h-[90vh] overflow-y-auto"
       closeOnBackdropClick={false}
     >
       <h2 className="text-xl font-display font-semibold mb-4 text-inkondark">
@@ -164,12 +170,22 @@ export function QuizForgeModal({
           />
           <span>Allow students to review attempt summary</span>
         </div>
+
+        <div>
+          <label className={labelClass}>Grading defaults</label>
+          <GradingDefaultsEditor
+            value={forgeQuizData.gradingDefaults}
+            onChange={(gradingDefaults) =>
+              setForgeQuizData((prev) => ({ ...prev, gradingDefaults }))
+            }
+          />
+        </div>
       </div>
 
       <div className="flex gap-3 mt-6">
         <button
           onClick={handleForgeQuiz}
-          disabled={isCreatingQuiz}
+          disabled={isCreatingQuiz || gradingExceeds100}
           className="flex-1 btn-primary py-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed hover:bg-green-600"
         >
           {isCreatingQuiz ? "Creating quiz..." : "Create quiz"}

@@ -9,16 +9,21 @@
 //   PATCH  /api/student/quiz-submit             — student submits quiz
 
 import request from 'supertest';
+import bcrypt from 'bcrypt';
 import { eq, and, inArray } from 'drizzle-orm';
 import { db, pool } from '../../db/db.js';
 import app from '../../server.js';
 import {
+  attempt_answers_db,
   classes_db,
   questions_db,
   quiz_access_db,
   quizzes_db,
   quiz_attempts_db,
+  users,
 } from '../../db/schema.js';
+import { APP_GRADING_DEFAULTS } from '../../utils/gradingDefaults.util.js';
+import type { GradingDefaults } from '../../types/gradingType.js';
 import {
   loginAs,
   authHeader,
@@ -48,6 +53,18 @@ let metricsQuizShareToken: string;
 const futureDueDate = () =>
   new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
 
+// ── Reusable grading defaults (app defaults with two customizations) ─────────
+const buildGradingDefaults = (): GradingDefaults => {
+  const defaults = JSON.parse(
+    JSON.stringify(APP_GRADING_DEFAULTS),
+  ) as GradingDefaults;
+  defaults['multiple-choice'].max_points = 2;
+  const shortAnswerCriteria = defaults['short-answer'].rubric;
+  const firstCriterion = shortAnswerCriteria?.[0];
+  if (firstCriterion) firstCriterion.name = 'Correct term';
+  return defaults;
+};
+
 // ── Reusable quiz payload ─────────────────────────────────────────────────────
 // questionIds gets filled in after seeding
 const buildQuizPayload = (userId: number) => ({
@@ -59,6 +76,7 @@ const buildQuizPayload = (userId: number) => ({
   status: 'published',
   accessibility: 'anyone', // required by quizInputValidator
   shareToken: generateShareToken(), // 6-char unique token
+  gradingDefaults: buildGradingDefaults(), // required on create (complete object)
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -160,6 +178,79 @@ describe('POST /api/quizzes', () => {
     expect(res.status).toBe(201);
     expect(res.body.success).toBe(true);
     expect(res.body.quiz).toBeDefined();
+    expect(res.body.quiz.gradingDefaults).toEqual(payload.gradingDefaults);
+  });
+
+  it('400 — rejects create without gradingDefaults', async () => {
+    const { gradingDefaults: _omitted, ...payloadWithoutDefaults } =
+      buildQuizPayload(teacherId);
+
+    const res = await request(app)
+      .post('/api/quizzes')
+      .set(authHeader(teacherToken))
+      .send(payloadWithoutDefaults);
+
+    expect(res.status).toBe(400);
+  });
+
+  it('400 — rejects create with incomplete gradingDefaults (missing a type)', async () => {
+    const gradingDefaults = buildGradingDefaults() as unknown as Record<
+      string,
+      unknown
+    >;
+    delete gradingDefaults['true-false'];
+
+    const res = await request(app)
+      .post('/api/quizzes')
+      .set(authHeader(teacherToken))
+      .send({ ...buildQuizPayload(teacherId), gradingDefaults });
+
+    expect(res.status).toBe(400);
+  });
+
+  it('400 — rejects create with an unknown gradingDefaults type key', async () => {
+    const gradingDefaults = {
+      ...buildGradingDefaults(),
+      'essay-question': { max_points: 1, rubric: null },
+    };
+
+    const res = await request(app)
+      .post('/api/quizzes')
+      .set(authHeader(teacherToken))
+      .send({ ...buildQuizPayload(teacherId), gradingDefaults });
+
+    expect(res.status).toBe(400);
+  });
+
+  it('400 — rejects create when a multiple-choice entry carries a rubric', async () => {
+    const gradingDefaults = buildGradingDefaults();
+    gradingDefaults['multiple-choice'] = {
+      max_points: 1,
+      rubric: [
+        { id: 'c1', name: 'Any', description: 'Any answer.', weight: 100 },
+      ],
+    };
+
+    const res = await request(app)
+      .post('/api/quizzes')
+      .set(authHeader(teacherToken))
+      .send({ ...buildQuizPayload(teacherId), gradingDefaults });
+
+    expect(res.status).toBe(400);
+  });
+
+  it('400 — rejects create when criterion weights do not total 100', async () => {
+    const gradingDefaults = buildGradingDefaults();
+    const criteria = gradingDefaults['short-answer'].rubric;
+    const first = criteria?.[0];
+    if (first) first.weight = 99;
+
+    const res = await request(app)
+      .post('/api/quizzes')
+      .set(authHeader(teacherToken))
+      .send({ ...buildQuizPayload(teacherId), gradingDefaults });
+
+    expect(res.status).toBe(400);
   });
 
   it('400 — rejects quiz with no title', async () => {
@@ -211,6 +302,25 @@ describe('GET /api/quizzes', () => {
     expect(Array.isArray(res.body.userQuizzes)).toBe(true);
     expect(res.body.userQuizzes.length).toBeGreaterThan(0);
     expect(res.body.totalQuizzes).toBeGreaterThan(0);
+  });
+
+  it('200 — list rows include gradingDefaults for the owner', async () => {
+    const payload = buildQuizPayload(teacherId);
+    const createRes = await request(app)
+      .post('/api/quizzes')
+      .set(authHeader(teacherToken))
+      .send(payload);
+    expect(createRes.status).toBe(201);
+
+    const res = await request(app)
+      .get('/api/quizzes')
+      .set(authHeader(teacherToken));
+
+    expect(res.status).toBe(200);
+    const created = res.body.userQuizzes.find(
+      (q: { id: number }) => q.id === createRes.body.quiz.id,
+    );
+    expect(created?.gradingDefaults).toEqual(payload.gradingDefaults);
   });
 
   it('401 — rejects unauthenticated request', async () => {
@@ -535,6 +645,16 @@ describe('GET /api/quizzes/questions', () => {
     expect(res.body.success).toBe(true);
     expect(Array.isArray(res.body.questionList)).toBe(true);
     expect(res.body.questionList.length).toBeGreaterThan(0);
+    const seeded = res.body.questionList.find(
+      (q: { id: number }) => q.id === seededQuestionId,
+    );
+    expect(seeded).toEqual(
+      expect.objectContaining({
+        id: seededQuestionId,
+        maxPoints: 1,
+        rubric: null,
+      }),
+    );
   });
 
   it('400 — returns 400 when quizId is missing', async () => {
@@ -742,12 +862,262 @@ describe('GET /api/quizzes/:quizId/students', () => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// TO DO:
-// GET /api/quizzes/:quizId/questions
-// GET /api/quizzes/:quizId/score
-// — get question correction rate
-// — get score ranking
+// GET /api/quizzes/:quizId/questions — question correction rate
+// GET /api/quizzes/:quizId/score     — best attempt per user
+// — pending/failed rows excluded; completed rows still count
 // ─────────────────────────────────────────────────────────────────────────────
+
+describe('GET /api/quizzes/:quizId/score + /questions (analytics exclusion)', () => {
+  let analyticsQuizId: number;
+  let analyticsQuestionId: number;
+  let pendingOnlyStudentId: number;
+  let studentCompletedAttemptId: number;
+  let student2CompletedAttemptId: number;
+  let excludedAttemptIds: number[];
+
+  beforeAll(async () => {
+    // A third student whose only attempts are a still-grading (pending)
+    // one and a needs-review (failed) one — no completed attempt, no
+    // graded answers. Both analytics endpoints must ignore them entirely.
+    const pendingEmail = `analytics-pending-${Date.now()}@test.com`;
+    const passwordHash = await bcrypt.hash('AnalyticsPass1!', 1);
+    const [pendingOnlyStudent] = await db
+      .insert(users)
+      .values({
+        first_name: 'Pending',
+        last_name: 'Only',
+        email: pendingEmail,
+        password_hash: passwordHash,
+        role: 'student',
+      })
+      .returning({ id: users.id });
+    if (!pendingOnlyStudent) throw new Error('Failed to seed pending-only student');
+    pendingOnlyStudentId = pendingOnlyStudent.id;
+
+    const [analyticsQuiz] = await db
+      .insert(quizzes_db)
+      .values({
+        user_id: teacherId,
+        quiz_title: 'Analytics Exclusion Quiz',
+        quiz_description: 'Pending/failed rows must not distort analytics',
+        share_token: generateShareToken(),
+        max_attempts: 5,
+        status: 'published',
+        due_date: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+      })
+      .returning();
+    if (!analyticsQuiz) throw new Error('Failed to seed analytics quiz');
+    analyticsQuizId = analyticsQuiz.id;
+
+    const [question] = await db
+      .insert(questions_db)
+      .values({
+        quiz_id: analyticsQuizId,
+        question_text: 'Analytics probe?',
+        question_type: 'multiple-choice',
+        correct_answer: 'a',
+        option_a: 'a',
+        option_b: 'b',
+        option_c: 'c',
+        option_d: 'd',
+        time_limit: 20,
+      })
+      .returning();
+    if (!question) throw new Error('Failed to seed analytics question');
+    analyticsQuestionId = question.id;
+
+    const attempts = await db
+      .insert(quiz_attempts_db)
+      .values([
+        // student: completed (80) + a still-grading attempt (score 0)
+        {
+          quiz_id: analyticsQuizId,
+          user_id: studentId,
+          status: 'completed',
+          score: 80,
+          raw_score: 8,
+          max_possible_score: 10,
+        },
+        {
+          quiz_id: analyticsQuizId,
+          user_id: studentId,
+          status: 'grading',
+          score: 0,
+        },
+        // student2: completed (50) only, graded-but-wrong answer
+        {
+          quiz_id: analyticsQuizId,
+          user_id: student2Id,
+          status: 'completed',
+          score: 50,
+          raw_score: 5,
+          max_possible_score: 10,
+        },
+        // pending-only student: grading + needs-review, never completed
+        {
+          quiz_id: analyticsQuizId,
+          user_id: pendingOnlyStudentId,
+          status: 'grading',
+          score: 0,
+        },
+        {
+          quiz_id: analyticsQuizId,
+          user_id: pendingOnlyStudentId,
+          status: 'needs-review',
+          score: 0,
+          attempt_remarks:
+            'Automated grading failed. Attempt needs manual review by the teacher.',
+        },
+      ])
+      .returning();
+    if (
+      !attempts[0] ||
+      !attempts[1] ||
+      !attempts[2] ||
+      !attempts[3] ||
+      !attempts[4]
+    ) {
+      throw new Error('Failed to seed analytics attempts');
+    }
+    studentCompletedAttemptId = attempts[0].id;
+    student2CompletedAttemptId = attempts[2].id;
+    excludedAttemptIds = [attempts[1].id, attempts[3].id, attempts[4].id];
+
+    await db.insert(attempt_answers_db).values([
+      {
+        quiz_id: analyticsQuizId,
+        attempt_id: attempts[0].id,
+        user_id: studentId,
+        question_id: analyticsQuestionId,
+        chosen_answer: 'a',
+        correct_answer: 'a',
+        is_correct: true,
+        points: 8,
+        grading_status: 'graded',
+      },
+      {
+        quiz_id: analyticsQuizId,
+        attempt_id: attempts[1].id,
+        user_id: studentId,
+        question_id: analyticsQuestionId,
+        chosen_answer: 'b',
+        correct_answer: 'a',
+        is_correct: false,
+        points: null,
+        grading_status: 'pending',
+      },
+      {
+        quiz_id: analyticsQuizId,
+        attempt_id: attempts[2].id,
+        user_id: student2Id,
+        question_id: analyticsQuestionId,
+        chosen_answer: 'b',
+        correct_answer: 'a',
+        is_correct: false,
+        points: 0,
+        grading_status: 'graded',
+      },
+      {
+        quiz_id: analyticsQuizId,
+        attempt_id: attempts[3].id,
+        user_id: pendingOnlyStudentId,
+        question_id: analyticsQuestionId,
+        chosen_answer: 'b',
+        correct_answer: 'a',
+        is_correct: false,
+        points: null,
+        grading_status: 'pending',
+      },
+      {
+        quiz_id: analyticsQuizId,
+        attempt_id: attempts[4].id,
+        user_id: pendingOnlyStudentId,
+        question_id: analyticsQuestionId,
+        chosen_answer: 'b',
+        correct_answer: 'a',
+        is_correct: false,
+        points: null,
+        grading_status: 'failed',
+      },
+    ]);
+  });
+
+  afterAll(async () => {
+    await db
+      .delete(attempt_answers_db)
+      .where(eq(attempt_answers_db.quiz_id, analyticsQuizId));
+    await db
+      .delete(quiz_attempts_db)
+      .where(eq(quiz_attempts_db.quiz_id, analyticsQuizId));
+    await db
+      .delete(questions_db)
+      .where(eq(questions_db.quiz_id, analyticsQuizId));
+    await db.delete(quizzes_db).where(eq(quizzes_db.id, analyticsQuizId));
+    await db.delete(users).where(eq(users.id, pendingOnlyStudentId));
+  });
+
+  it('200 — /score ranks only completed attempts; pending/failed users are absent', async () => {
+    const res = await request(app)
+      .get(`/api/quizzes/${analyticsQuizId}/score`)
+      .set(authHeader(teacherToken));
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+
+    const rows = res.body.data as Array<{
+      id: number;
+      userId: number;
+      score: number;
+    }>;
+    expect(rows).toHaveLength(2);
+
+    const byUserId = (userId: number) =>
+      rows.find((row) => row.userId === userId);
+
+    // Completed rows still count, and are each user's best.
+    expect(byUserId(studentId)).toMatchObject({
+      id: studentCompletedAttemptId,
+      score: 80,
+    });
+    expect(byUserId(student2Id)).toMatchObject({
+      id: student2CompletedAttemptId,
+      score: 50,
+    });
+    // The pending-only student never ranks (pre-fix: score-0 best row).
+    expect(byUserId(pendingOnlyStudentId)).toBeUndefined();
+    for (const excludedId of excludedAttemptIds) {
+      expect(rows.map((row) => row.id)).not.toContain(excludedId);
+    }
+  });
+
+  it('200 — /questions counts graded answers only (pending/failed excluded from rate and denominator)', async () => {
+    const res = await request(app)
+      .get(`/api/quizzes/${analyticsQuizId}/questions`)
+      .set(authHeader(teacherToken));
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+
+    const rows = res.body.data as Array<{
+      questionId: number;
+      questionText: string;
+      totalStudents: unknown;
+      gotRight: unknown;
+      successRate: unknown;
+    }>;
+    expect(rows).toHaveLength(1);
+
+    const row = rows.find((r) => r.questionId === analyticsQuestionId);
+    if (!row) throw new Error('correction-rate response missing analytics question');
+    expect(row.questionText).toBe('Analytics probe?');
+    // Denominator: student (graded) + student2 (graded) = 2. The grading
+    // student's pending answer and the pending-only student's pending +
+    // failed answers count for nobody (pre-fix: 3 students, 0 right, 0%).
+    expect(Number(row.totalStudents)).toBe(2);
+    expect(Number(row.gotRight)).toBe(1);
+    expect(Number(row.successRate)).toBe(50);
+  });
+});
 
 // ─────────────────────────────────────────────────────────────────────────────
 // PATCH /api/quizzes/:id  — update quiz metadata
@@ -822,6 +1192,164 @@ describe('PATCH /api/quizzes/:id', () => {
         .update(quizzes_db)
         .set({ status: 'published' })
         .where(eq(quizzes_db.id, seededQuizId));
+    }
+  });
+
+  const fullPatchPayload = (extra: Record<string, unknown> = {}) => ({
+    quizTitle: 'Updated Quiz Title',
+    description: 'Updated description',
+    maxAttempts: 2,
+    dueDate: futureDueDate(),
+    status: 'published',
+    accessibility: 'anyone',
+    shareToken: seededQuizShareToken,
+    ...extra,
+  });
+
+  const readStoredGradingDefaults = async (quizId: number) => {
+    const [row] = await db
+      .select({ grading_defaults: quizzes_db.grading_defaults })
+      .from(quizzes_db)
+      .where(eq(quizzes_db.id, quizId));
+    return row?.grading_defaults;
+  };
+
+  it('200 — present gradingDefaults replaces the stored object', async () => {
+    const gradingDefaults = buildGradingDefaults();
+    gradingDefaults['multiple-choice'].max_points = 7;
+
+    const res = await request(app)
+      .patch(`/api/quizzes/${seededQuizId}`)
+      .set(authHeader(teacherToken))
+      .send(fullPatchPayload({ gradingDefaults }));
+
+    expect(res.status).toBe(200);
+    expect(await readStoredGradingDefaults(seededQuizId)).toEqual(
+      gradingDefaults,
+    );
+  });
+
+  it('200 — absent gradingDefaults leaves the stored object unchanged', async () => {
+    const knownDefaults = buildGradingDefaults();
+    await db
+      .update(quizzes_db)
+      .set({ grading_defaults: knownDefaults })
+      .where(eq(quizzes_db.id, seededQuizId));
+
+    const res = await request(app)
+      .patch(`/api/quizzes/${seededQuizId}`)
+      .set(authHeader(teacherToken))
+      .send(fullPatchPayload());
+
+    expect(res.status).toBe(200);
+    expect(await readStoredGradingDefaults(seededQuizId)).toEqual(
+      knownDefaults,
+    );
+  });
+
+  it('400 — present-but-invalid gradingDefaults is rejected and not stored', async () => {
+    const knownDefaults = buildGradingDefaults();
+    await db
+      .update(quizzes_db)
+      .set({ grading_defaults: knownDefaults })
+      .where(eq(quizzes_db.id, seededQuizId));
+
+    const invalidDefaults = buildGradingDefaults();
+    const first = invalidDefaults['short-answer'].rubric?.[0];
+    if (first) first.weight = 99;
+
+    const res = await request(app)
+      .patch(`/api/quizzes/${seededQuizId}`)
+      .set(authHeader(teacherToken))
+      .send(fullPatchPayload({ gradingDefaults: invalidDefaults }));
+
+    expect(res.status).toBe(400);
+    expect(await readStoredGradingDefaults(seededQuizId)).toEqual(
+      knownDefaults,
+    );
+  });
+
+  it('404 — rejects gradingDefaults updates from a non-owner teacher', async () => {
+    const suffix = Date.now();
+    const email = `other-teacher-${suffix}@test.com`;
+    const passwordHash = await bcrypt.hash('OtherTeacherPass1!', 1);
+    const [otherTeacher] = await db
+      .insert(users)
+      .values({
+        first_name: 'Other',
+        last_name: 'Teacher',
+        email,
+        password_hash: passwordHash,
+        role: 'teacher',
+        is_verified: true,
+      })
+      .returning({ id: users.id });
+    if (!otherTeacher) throw new Error('Failed to seed other teacher');
+
+    try {
+      const login = await loginAs(email, 'OtherTeacherPass1!');
+      const res = await request(app)
+        .patch(`/api/quizzes/${seededQuizId}`)
+        .set(authHeader(login.accessToken))
+        .send(fullPatchPayload({ gradingDefaults: buildGradingDefaults() }));
+
+      expect(res.status).toBe(404);
+    } finally {
+      await db.delete(users).where(eq(users.id, otherTeacher.id));
+    }
+  });
+
+  it('409 — locked quiz rejects a gradingDefaults update; status-only still works', async () => {
+    const knownDefaults = buildGradingDefaults();
+    const [lockedQuiz] = await db
+      .insert(quizzes_db)
+      .values({
+        user_id: teacherId,
+        quiz_title: 'Locked Grading Quiz',
+        share_token: generateShareToken(),
+        max_attempts: 3,
+        status: 'published',
+        due_date: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+        grading_defaults: knownDefaults,
+      })
+      .returning();
+    if (!lockedQuiz) throw new Error('Failed to seed locked quiz');
+    await db.insert(quiz_attempts_db).values({
+      quiz_id: lockedQuiz.id,
+      user_id: studentId,
+      status: 'completed',
+    });
+
+    try {
+      const changedDefaults = buildGradingDefaults();
+      changedDefaults['multiple-choice'].max_points = 9;
+
+      const res = await request(app)
+        .patch(`/api/quizzes/${lockedQuiz.id}`)
+        .set(authHeader(teacherToken))
+        .send({
+          quizTitle: 'Must Remain Locked',
+          description: 'Locked quizzes reject full updates',
+          maxAttempts: 2,
+          dueDate: futureDueDate(),
+          status: 'published',
+          accessibility: 'anyone',
+          shareToken: lockedQuiz.share_token,
+          gradingDefaults: changedDefaults,
+        });
+
+      expect(res.status).toBe(409);
+      expect(await readStoredGradingDefaults(lockedQuiz.id)).toEqual(
+        knownDefaults,
+      );
+
+      const statusRes = await request(app)
+        .patch(`/api/quizzes/${lockedQuiz.id}`)
+        .set(authHeader(teacherToken))
+        .send({ status: 'draft' });
+      expect(statusRes.status).toBe(200);
+    } finally {
+      await db.delete(quizzes_db).where(eq(quizzes_db.id, lockedQuiz.id));
     }
   });
 
@@ -936,6 +1464,63 @@ describe('GET /api/student/quiz-access/:quizToken', () => {
     } finally {
       await db.delete(quizzes_db).where(eq(quizzes_db.id, restrictedQuiz.id));
       await db.delete(classes_db).where(eq(classes_db.id, restrictedClass.id));
+    }
+  });
+
+  it('200 — student quiz payload does not expose gradingDefaults, rubric, or model answer', async () => {
+    const [quizWithDefaults] = await db
+      .insert(quizzes_db)
+      .values({
+        user_id: teacherId,
+        quiz_title: 'Defaults Exposure Quiz',
+        share_token: generateShareToken(),
+        max_attempts: 3,
+        status: 'published',
+        due_date: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+        grading_defaults: buildGradingDefaults(),
+      })
+      .returning();
+    if (!quizWithDefaults)
+      throw new Error('Failed to seed quiz with grading defaults');
+    await db.insert(questions_db).values({
+      quiz_id: quizWithDefaults.id,
+      question_text: 'Exposure probe question?',
+      question_type: 'short-answer',
+      correct_answer: 'Secret model answer: a closure bundles its scope.',
+      time_limit: 12,
+      max_points: 4,
+      rubric: [
+        {
+          id: 'c1',
+          name: 'Secret criterion',
+          description: 'Secret rubric description.',
+          weight: 100,
+        },
+      ],
+    });
+
+    try {
+      const res = await request(app)
+        .get(`/api/student/quiz-access/${quizWithDefaults.share_token}`)
+        .set(authHeader(studentToken));
+
+      expect(res.status).toBe(200);
+      expect(res.body.quiz).not.toHaveProperty('gradingDefaults');
+      expect(JSON.stringify(res.body)).not.toContain('grading_defaults');
+      expect(JSON.stringify(res.body)).not.toContain('Correct term');
+      expect(res.body.questions).toHaveLength(1);
+      expect(res.body.questions[0]).not.toHaveProperty('rubric');
+      expect(res.body.questions[0]).not.toHaveProperty('correctAnswer');
+      expect(JSON.stringify(res.body)).not.toContain('Secret model answer');
+      expect(res.body.questions[0].maxPoints).toBe(4);
+      expect(JSON.stringify(res.body)).not.toContain('Secret criterion');
+      expect(JSON.stringify(res.body)).not.toContain(
+        'Secret rubric description',
+      );
+    } finally {
+      await db
+        .delete(quizzes_db)
+        .where(eq(quizzes_db.id, quizWithDefaults.id));
     }
   });
 

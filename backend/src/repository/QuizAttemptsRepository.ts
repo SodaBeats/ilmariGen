@@ -36,8 +36,34 @@ export const QuizAttemptsRepo = {
       : null;
   },
 
-  //update attempt
-  async updateAttempt(
+  //Claim an in-progress attempt for grading (save-first submit flow):
+  // in-progress -> grading, atomically with the initial answer insert.
+  // Null when the attempt was already claimed/completed or isn't the user's.
+  async claimAttemptForGrading(
+    quizId: number,
+    attemptId: number,
+    userId: number,
+    tx: QueryClient = db,
+  ) {
+    const [claimed] = await tx
+      .update(quiz_attempts_db)
+      .set({ status: 'grading' })
+      .where(
+        and(
+          eq(quiz_attempts_db.quiz_id, quizId),
+          eq(quiz_attempts_db.id, attemptId),
+          eq(quiz_attempts_db.user_id, userId),
+          eq(quiz_attempts_db.status, 'in-progress'),
+        ),
+      )
+      .returning({ id: quiz_attempts_db.id });
+    return claimed ?? null;
+  },
+
+  //Finalize a claimed attempt: grading -> completed (totals recomputed by
+  //the caller) or needs-review (on grading failure). Null when the attempt
+  //is not in 'grading' (already finalized, or foreign).
+  async finalizeAttemptGrading(
     data: AttemptUpdateData,
     quizId: number,
     attemptId: number,
@@ -52,7 +78,7 @@ export const QuizAttemptsRepo = {
           eq(quiz_attempts_db.quiz_id, quizId),
           eq(quiz_attempts_db.id, attemptId),
           eq(quiz_attempts_db.user_id, userId),
-          eq(quiz_attempts_db.status, 'in-progress'),
+          eq(quiz_attempts_db.status, 'grading'),
         ),
       )
       .returning({ id: quiz_attempts_db.id });
@@ -261,6 +287,8 @@ export const QuizAttemptsRepo = {
   },
 
   //GET THE ATTEMPT WITH HIGHEST SCORE FOR EACH UNIQUE USER
+  //Completed attempts only: a pending ('grading'/'in-progress', score 0)
+  //or needs-review attempt must never rank as a user's best.
   async getBestAttemptsPerUser(quizId: number) {
     const query = sql`
       WITH ranked_attempts AS (
@@ -274,7 +302,7 @@ export const QuizAttemptsRepo = {
             ORDER BY score DESC, created_at DESC
           ) as rank
         FROM ${quiz_attempts_db}
-        WHERE quiz_id = ${quizId}
+        WHERE quiz_id = ${quizId} AND status = 'completed'
       )
       SELECT id, user_id as "userId", score, created_at as "createdAt"
       FROM ranked_attempts
