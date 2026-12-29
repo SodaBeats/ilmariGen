@@ -14,6 +14,7 @@ import { eq, and, inArray } from 'drizzle-orm';
 import { db, pool } from '../../db/db.js';
 import app from '../../server.js';
 import {
+  attempt_answers_db,
   classes_db,
   questions_db,
   quiz_access_db,
@@ -861,12 +862,262 @@ describe('GET /api/quizzes/:quizId/students', () => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// TO DO:
-// GET /api/quizzes/:quizId/questions
-// GET /api/quizzes/:quizId/score
-// — get question correction rate
-// — get score ranking
+// GET /api/quizzes/:quizId/questions — question correction rate
+// GET /api/quizzes/:quizId/score     — best attempt per user
+// — pending/failed rows excluded; completed rows still count
 // ─────────────────────────────────────────────────────────────────────────────
+
+describe('GET /api/quizzes/:quizId/score + /questions (analytics exclusion)', () => {
+  let analyticsQuizId: number;
+  let analyticsQuestionId: number;
+  let pendingOnlyStudentId: number;
+  let studentCompletedAttemptId: number;
+  let student2CompletedAttemptId: number;
+  let excludedAttemptIds: number[];
+
+  beforeAll(async () => {
+    // A third student whose only attempts are a still-grading (pending)
+    // one and a needs-review (failed) one — no completed attempt, no
+    // graded answers. Both analytics endpoints must ignore them entirely.
+    const pendingEmail = `analytics-pending-${Date.now()}@test.com`;
+    const passwordHash = await bcrypt.hash('AnalyticsPass1!', 1);
+    const [pendingOnlyStudent] = await db
+      .insert(users)
+      .values({
+        first_name: 'Pending',
+        last_name: 'Only',
+        email: pendingEmail,
+        password_hash: passwordHash,
+        role: 'student',
+      })
+      .returning({ id: users.id });
+    if (!pendingOnlyStudent) throw new Error('Failed to seed pending-only student');
+    pendingOnlyStudentId = pendingOnlyStudent.id;
+
+    const [analyticsQuiz] = await db
+      .insert(quizzes_db)
+      .values({
+        user_id: teacherId,
+        quiz_title: 'Analytics Exclusion Quiz',
+        quiz_description: 'Pending/failed rows must not distort analytics',
+        share_token: generateShareToken(),
+        max_attempts: 5,
+        status: 'published',
+        due_date: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+      })
+      .returning();
+    if (!analyticsQuiz) throw new Error('Failed to seed analytics quiz');
+    analyticsQuizId = analyticsQuiz.id;
+
+    const [question] = await db
+      .insert(questions_db)
+      .values({
+        quiz_id: analyticsQuizId,
+        question_text: 'Analytics probe?',
+        question_type: 'multiple-choice',
+        correct_answer: 'a',
+        option_a: 'a',
+        option_b: 'b',
+        option_c: 'c',
+        option_d: 'd',
+        time_limit: 20,
+      })
+      .returning();
+    if (!question) throw new Error('Failed to seed analytics question');
+    analyticsQuestionId = question.id;
+
+    const attempts = await db
+      .insert(quiz_attempts_db)
+      .values([
+        // student: completed (80) + a still-grading attempt (score 0)
+        {
+          quiz_id: analyticsQuizId,
+          user_id: studentId,
+          status: 'completed',
+          score: 80,
+          raw_score: 8,
+          max_possible_score: 10,
+        },
+        {
+          quiz_id: analyticsQuizId,
+          user_id: studentId,
+          status: 'grading',
+          score: 0,
+        },
+        // student2: completed (50) only, graded-but-wrong answer
+        {
+          quiz_id: analyticsQuizId,
+          user_id: student2Id,
+          status: 'completed',
+          score: 50,
+          raw_score: 5,
+          max_possible_score: 10,
+        },
+        // pending-only student: grading + needs-review, never completed
+        {
+          quiz_id: analyticsQuizId,
+          user_id: pendingOnlyStudentId,
+          status: 'grading',
+          score: 0,
+        },
+        {
+          quiz_id: analyticsQuizId,
+          user_id: pendingOnlyStudentId,
+          status: 'needs-review',
+          score: 0,
+          attempt_remarks:
+            'Automated grading failed. Attempt needs manual review by the teacher.',
+        },
+      ])
+      .returning();
+    if (
+      !attempts[0] ||
+      !attempts[1] ||
+      !attempts[2] ||
+      !attempts[3] ||
+      !attempts[4]
+    ) {
+      throw new Error('Failed to seed analytics attempts');
+    }
+    studentCompletedAttemptId = attempts[0].id;
+    student2CompletedAttemptId = attempts[2].id;
+    excludedAttemptIds = [attempts[1].id, attempts[3].id, attempts[4].id];
+
+    await db.insert(attempt_answers_db).values([
+      {
+        quiz_id: analyticsQuizId,
+        attempt_id: attempts[0].id,
+        user_id: studentId,
+        question_id: analyticsQuestionId,
+        chosen_answer: 'a',
+        correct_answer: 'a',
+        is_correct: true,
+        points: 8,
+        grading_status: 'graded',
+      },
+      {
+        quiz_id: analyticsQuizId,
+        attempt_id: attempts[1].id,
+        user_id: studentId,
+        question_id: analyticsQuestionId,
+        chosen_answer: 'b',
+        correct_answer: 'a',
+        is_correct: false,
+        points: null,
+        grading_status: 'pending',
+      },
+      {
+        quiz_id: analyticsQuizId,
+        attempt_id: attempts[2].id,
+        user_id: student2Id,
+        question_id: analyticsQuestionId,
+        chosen_answer: 'b',
+        correct_answer: 'a',
+        is_correct: false,
+        points: 0,
+        grading_status: 'graded',
+      },
+      {
+        quiz_id: analyticsQuizId,
+        attempt_id: attempts[3].id,
+        user_id: pendingOnlyStudentId,
+        question_id: analyticsQuestionId,
+        chosen_answer: 'b',
+        correct_answer: 'a',
+        is_correct: false,
+        points: null,
+        grading_status: 'pending',
+      },
+      {
+        quiz_id: analyticsQuizId,
+        attempt_id: attempts[4].id,
+        user_id: pendingOnlyStudentId,
+        question_id: analyticsQuestionId,
+        chosen_answer: 'b',
+        correct_answer: 'a',
+        is_correct: false,
+        points: null,
+        grading_status: 'failed',
+      },
+    ]);
+  });
+
+  afterAll(async () => {
+    await db
+      .delete(attempt_answers_db)
+      .where(eq(attempt_answers_db.quiz_id, analyticsQuizId));
+    await db
+      .delete(quiz_attempts_db)
+      .where(eq(quiz_attempts_db.quiz_id, analyticsQuizId));
+    await db
+      .delete(questions_db)
+      .where(eq(questions_db.quiz_id, analyticsQuizId));
+    await db.delete(quizzes_db).where(eq(quizzes_db.id, analyticsQuizId));
+    await db.delete(users).where(eq(users.id, pendingOnlyStudentId));
+  });
+
+  it('200 — /score ranks only completed attempts; pending/failed users are absent', async () => {
+    const res = await request(app)
+      .get(`/api/quizzes/${analyticsQuizId}/score`)
+      .set(authHeader(teacherToken));
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+
+    const rows = res.body.data as Array<{
+      id: number;
+      userId: number;
+      score: number;
+    }>;
+    expect(rows).toHaveLength(2);
+
+    const byUserId = (userId: number) =>
+      rows.find((row) => row.userId === userId);
+
+    // Completed rows still count, and are each user's best.
+    expect(byUserId(studentId)).toMatchObject({
+      id: studentCompletedAttemptId,
+      score: 80,
+    });
+    expect(byUserId(student2Id)).toMatchObject({
+      id: student2CompletedAttemptId,
+      score: 50,
+    });
+    // The pending-only student never ranks (pre-fix: score-0 best row).
+    expect(byUserId(pendingOnlyStudentId)).toBeUndefined();
+    for (const excludedId of excludedAttemptIds) {
+      expect(rows.map((row) => row.id)).not.toContain(excludedId);
+    }
+  });
+
+  it('200 — /questions counts graded answers only (pending/failed excluded from rate and denominator)', async () => {
+    const res = await request(app)
+      .get(`/api/quizzes/${analyticsQuizId}/questions`)
+      .set(authHeader(teacherToken));
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+
+    const rows = res.body.data as Array<{
+      questionId: number;
+      questionText: string;
+      totalStudents: unknown;
+      gotRight: unknown;
+      successRate: unknown;
+    }>;
+    expect(rows).toHaveLength(1);
+
+    const row = rows.find((r) => r.questionId === analyticsQuestionId);
+    if (!row) throw new Error('correction-rate response missing analytics question');
+    expect(row.questionText).toBe('Analytics probe?');
+    // Denominator: student (graded) + student2 (graded) = 2. The grading
+    // student's pending answer and the pending-only student's pending +
+    // failed answers count for nobody (pre-fix: 3 students, 0 right, 0%).
+    expect(Number(row.totalStudents)).toBe(2);
+    expect(Number(row.gotRight)).toBe(1);
+    expect(Number(row.successRate)).toBe(50);
+  });
+});
 
 // ─────────────────────────────────────────────────────────────────────────────
 // PATCH /api/quizzes/:id  — update quiz metadata

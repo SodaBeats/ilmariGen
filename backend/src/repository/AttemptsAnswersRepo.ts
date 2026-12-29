@@ -90,7 +90,10 @@ export const AttemptAnswersRepo = {
 
   //get percentage of how many got a question right
   async getQuestionCorrectionRate(quizId: number){
-    // Step 1 — one row per (user, question): true only if they NEVER got it wrong
+    // Step 1 — one row per (user, question): true only if they NEVER got it wrong.
+    // Graded answers only: pending answers (is_correct=false while grading
+    // runs) and failed answers (points=null) must neither count as wrong nor
+    // inflate the student denominator in step 2.
     const perStudentPerQuestion = db
       .select({
         question_id: attempt_answers_db.question_id,
@@ -98,7 +101,12 @@ export const AttemptAnswersRepo = {
         got_it_right: sql<boolean>`bool_and(${attempt_answers_db.is_correct})`.as('got_it_right'),
       })
       .from(attempt_answers_db)
-      .where(eq(attempt_answers_db.quiz_id, quizId))
+      .where(
+        and(
+          eq(attempt_answers_db.quiz_id, quizId),
+          eq(attempt_answers_db.grading_status, 'graded'),
+        ),
+      )
       .groupBy(attempt_answers_db.question_id, attempt_answers_db.user_id)
       .as('per_student');
 

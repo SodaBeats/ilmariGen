@@ -287,6 +287,8 @@ export const QuizAttemptsRepo = {
   },
 
   //GET THE ATTEMPT WITH HIGHEST SCORE FOR EACH UNIQUE USER
+  //Completed attempts only: a pending ('grading'/'in-progress', score 0)
+  //or needs-review attempt must never rank as a user's best.
   async getBestAttemptsPerUser(quizId: number) {
     const query = sql`
       WITH ranked_attempts AS (
@@ -300,7 +302,7 @@ export const QuizAttemptsRepo = {
             ORDER BY score DESC, created_at DESC
           ) as rank
         FROM ${quiz_attempts_db}
-        WHERE quiz_id = ${quizId}
+        WHERE quiz_id = ${quizId} AND status = 'completed'
       )
       SELECT id, user_id as "userId", score, created_at as "createdAt"
       FROM ranked_attempts
