@@ -59,7 +59,7 @@ function GradingQuestionCard({ draft, canEdit, onCriterionChange }) {
   const badgeText =
     preview == null ? "—" : `${formatPoints(preview)}/${question.maxPoints}`;
 
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = useState(false);
 
   return (
     <article className="rounded-md bg-darkslate border border-muted/20 p-3">
