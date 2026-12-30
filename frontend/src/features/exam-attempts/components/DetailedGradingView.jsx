@@ -54,11 +54,12 @@ function GradingQuestionCard({ draft, canEdit, onCriterionChange }) {
       : options?.[question.chosenIndex];
 
   const preview = previewQuestionPoints(draft);
-  const isRubric = draft.kind === "rubric-graded" || draft.kind === "rubric-fresh";
+  const isRubric =
+    draft.kind === "rubric-graded" || draft.kind === "rubric-fresh";
   const badgeText =
-    preview == null
-      ? "—"
-      : `${formatPoints(preview)}/${question.maxPoints}`;
+    preview == null ? "—" : `${formatPoints(preview)}/${question.maxPoints}`;
+
+  const [expanded, setExpanded] = useState(true);
 
   return (
     <article className="rounded-md bg-darkslate border border-muted/20 p-3">
@@ -79,120 +80,147 @@ function GradingQuestionCard({ draft, canEdit, onCriterionChange }) {
           >
             {badgeText}
           </span>
+          <button
+            type="button"
+            onClick={() => setExpanded((value) => !value)}
+            aria-expanded={expanded}
+            aria-label={expanded ? "Collapse question" : "Expand question"}
+            className="w-7 h-7 rounded-md flex items-center justify-center text-muted hover:text-inkondark hover:bg-muted/10 transition-colors"
+          >
+            <svg
+              className={`w-4 h-4 transition-transform ${expanded ? "rotate-180" : ""}`}
+              viewBox="0 0 20 20"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={2}
+              aria-hidden="true"
+            >
+              <path
+                d="M5 7l5 5 5-5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </button>
         </div>
       </div>
 
-      <p className="mt-2 text-xs text-muted">
-        Correct:{" "}
-        <span className="text-accept">
-          {correct || "No reference answer provided"}
-        </span>
-      </p>
-      <p className="mt-1 text-xs text-muted">
-        Answered: <span className="text-inkondark">{answered}</span>
-      </p>
+      {expanded && (
+        <>
+          <p className="mt-2 text-xs text-muted">
+            Correct:{" "}
+            <span className="text-accept">
+              {correct || "No reference answer provided"}
+            </span>
+          </p>
+          <p className="mt-1 text-xs text-muted">
+            Answered: <span className="text-inkondark">{answered}</span>
+          </p>
 
-      {draft.kind === "pending" && (
-        <p className="mt-2 text-xs text-muted">
-          Grading in progress — this answer cannot be edited yet.
-        </p>
-      )}
+          {draft.kind === "pending" && (
+            <p className="mt-2 text-xs text-muted">
+              Grading in progress — this answer cannot be edited yet.
+            </p>
+          )}
 
-      {draft.kind === "readonly" && question.remarks && (
-        <p className="mt-1.5 text-xs text-muted">
-          Remarks: <span className="text-inkondark">{question.remarks}</span>
-        </p>
-      )}
+          {draft.kind === "readonly" && question.remarks && (
+            <p className="mt-1.5 text-xs text-muted">
+              Remarks:{" "}
+              <span className="text-inkondark">{question.remarks}</span>
+            </p>
+          )}
 
-      {isRubric && (
-        <ul className="mt-3 space-y-3">
-          {draft.criteria.map((criterion) => {
-            const contribution = criterionContribution(
-              criterion,
-              question.maxPoints,
-            );
-            const levelId = `grading-${draft.questionId}-${criterion.criterion_id}-level`;
-            return (
-              <li
-                key={criterion.criterion_id}
-                className="rounded-md border border-muted/20 bg-specialsurface p-3 space-y-2"
-              >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="text-sm font-medium text-inkondark">
-                      {criterion.name}{" "}
-                      <span className="text-muted font-normal">
-                        ({criterion.weight}%)
+          {isRubric && (
+            <ul className="mt-3 space-y-3">
+              {draft.criteria.map((criterion) => {
+                const contribution = criterionContribution(
+                  criterion,
+                  question.maxPoints,
+                );
+                const levelId = `grading-${draft.questionId}-${criterion.criterion_id}-level`;
+                return (
+                  <li
+                    key={criterion.criterion_id}
+                    className="rounded-md border border-muted/20 bg-specialsurface p-3 space-y-2"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium text-inkondark">
+                          {criterion.name}{" "}
+                          <span className="text-muted font-normal">
+                            ({criterion.weight}%)
+                          </span>
+                        </p>
+                        {criterion.description && (
+                          <p className="text-xs text-muted mt-0.5">
+                            {criterion.description}
+                          </p>
+                        )}
+                      </div>
+                      <span className="text-xs text-muted shrink-0 tabular-nums">
+                        {contribution == null
+                          ? "—"
+                          : `${formatPoints(contribution)} pts`}
                       </span>
-                    </p>
-                    {criterion.description && (
-                      <p className="text-xs text-muted mt-0.5">
-                        {criterion.description}
-                      </p>
-                    )}
-                  </div>
-                  <span className="text-xs text-muted shrink-0 tabular-nums">
-                    {contribution == null
-                      ? "—"
-                      : `${formatPoints(contribution)} pts`}
-                  </span>
-                </div>
-                <div>
-                  <label
-                    htmlFor={levelId}
-                    className="block text-xs font-medium text-muted mb-1"
-                  >
-                    Level
-                  </label>
-                  <select
-                    id={levelId}
-                    aria-label={`Level for ${criterion.name}`}
-                    className={inputClass}
-                    value={criterion.level ?? ""}
-                    disabled={!canEdit}
-                    onChange={(event) =>
-                      onCriterionChange(
-                        draft.questionId,
-                        criterion.criterion_id,
-                        "level",
-                        event.target.value || null,
-                      )
-                    }
-                  >
-                    <option value="">Select level</option>
-                    {LEVEL_OPTIONS.map((option) => (
-                      <option key={option.value} value={option.value}>
-                        {option.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <textarea
-                  aria-label={`Reason for ${criterion.name}`}
-                  className={inputClass}
-                  rows={2}
-                  placeholder="Reason (optional)"
-                  value={criterion.reason}
-                  disabled={!canEdit}
-                  onChange={(event) =>
-                    onCriterionChange(
-                      draft.questionId,
-                      criterion.criterion_id,
-                      "reason",
-                      event.target.value,
-                    )
-                  }
-                />
-              </li>
-            );
-          })}
-        </ul>
-      )}
+                    </div>
+                    <div>
+                      <label
+                        htmlFor={levelId}
+                        className="block text-xs font-medium text-muted mb-1"
+                      >
+                        Level
+                      </label>
+                      <select
+                        id={levelId}
+                        aria-label={`Level for ${criterion.name}`}
+                        className={inputClass}
+                        value={criterion.level ?? ""}
+                        disabled={!canEdit}
+                        onChange={(event) =>
+                          onCriterionChange(
+                            draft.questionId,
+                            criterion.criterion_id,
+                            "level",
+                            event.target.value || null,
+                          )
+                        }
+                      >
+                        <option value="">Select level</option>
+                        {LEVEL_OPTIONS.map((option) => (
+                          <option key={option.value} value={option.value}>
+                            {option.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <textarea
+                      aria-label={`Reason for ${criterion.name}`}
+                      className={inputClass}
+                      rows={2}
+                      placeholder="Reason (optional)"
+                      value={criterion.reason}
+                      disabled={!canEdit}
+                      onChange={(event) =>
+                        onCriterionChange(
+                          draft.questionId,
+                          criterion.criterion_id,
+                          "reason",
+                          event.target.value,
+                        )
+                      }
+                    />
+                  </li>
+                );
+              })}
+            </ul>
+          )}
 
-      {isDraftIncomplete(draft) && (
-        <p className="mt-2 text-xs text-muted">
-          Select a level for every criterion to save this answer.
-        </p>
+          {isDraftIncomplete(draft) && (
+            <p className="mt-2 text-xs text-muted">
+              Select a level for every criterion to save this answer.
+            </p>
+          )}
+        </>
       )}
     </article>
   );
