@@ -32,6 +32,18 @@ export function ExamAttemptsPage() {
   const [selectedTab, setSelectedTab] = useState(null);
   const [selectedAttempt, setSelectedAttempt] = useState(null); // { student, attempt } → detail view in the attempts panel
 
+  // After a detailed-grading save, merge the server's recomputed totals
+  // into the selected-attempt snapshot the detail header renders (the
+  // list query invalidation alone would not update it).
+  const handleAttemptSaved = (attemptId, totals) => {
+    if (!totals) return;
+    setSelectedAttempt((previous) =>
+      previous && previous.attempt.id === attemptId
+        ? { ...previous, attempt: { ...previous.attempt, ...totals } }
+        : previous,
+    );
+  };
+
   const examQuery = useExamDetails(quizId);
   const listQuery = useExamAttempts(quizId);
 
@@ -139,6 +151,7 @@ export function ExamAttemptsPage() {
               quizId={quizId}
               selectedAttempt={selectedAttempt}
               onBack={() => setSelectedAttempt(null)}
+              onAttemptSaved={handleAttemptSaved}
             />
           ),
         },

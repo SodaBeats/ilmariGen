@@ -52,4 +52,21 @@ export const examAttemptsApi = {
       attemptStatus: payload.attemptStatus ?? null,
     };
   },
+
+  /** PUT /api/quizzes/:quizId/attempts/:attemptId/grading → { attempt, questions }.
+      `questions` is the changed-only payload from lib/detailedGrading.js
+      (each entry carries ALL of that question's criteria). The response
+      attempt totals feed the header snapshot sync in ExamAttemptsPage. */
+  async saveDetailedGrading(quizId, attemptId, questions) {
+    const result = await apiRequest(
+      `/api/quizzes/${quizId}/attempts/${attemptId}/grading`,
+      { method: "PUT", body: JSON.stringify({ questions }) },
+      { fallbackMessage: "Failed to save grading changes" },
+    );
+    const payload = assertSuccess(result, "Failed to save grading changes");
+    return {
+      attempt: payload.attempt ?? null,
+      questions: payload.questions ?? [],
+    };
+  },
 };
