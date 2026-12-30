@@ -86,6 +86,9 @@ describe("mapAnswerRows", () => {
       maxPoints: 1,
       isCorrect: false,
       remarks: null,
+      gradingStatus: null,
+      criteriaResults: null,
+      rubric: null,
     });
   });
 
@@ -139,6 +142,9 @@ describe("mapAnswerRows", () => {
       maxPoints: 10,
       isCorrect: true,
       remarks: "Include only the city name.",
+      gradingStatus: null,
+      criteriaResults: null,
+      rubric: null,
     });
 
     const [skipped] = mapAnswerRows([{ ...SHORT_ROW, chosenAnswer: null }]);
@@ -149,6 +155,44 @@ describe("mapAnswerRows", () => {
   it("maps every row in order", () => {
     const mapped = mapAnswerRows([MCQ_ROW, TF_ROW, SHORT_ROW]);
     expect(mapped.map((q) => q.id)).toEqual([7, 8, 9]);
+  });
+
+  it("passes grading fields through for the detailed grading view", () => {
+    const criteriaResults = [
+      { criterion_id: "c1", name: "Accuracy", weight: 60, level: "complete", reason: "Fully met." },
+      { criterion_id: "c2", name: "Reasoning", weight: 40, level: "partly_wrong", reason: "Thin explanation." },
+    ];
+    const rubric = [
+      { id: "c1", name: "Accuracy", description: "Factually correct.", weight: 60 },
+      { id: "c2", name: "Reasoning", description: "Explains why.", weight: 40 },
+    ];
+    const [q] = mapAnswerRows([
+      { ...SHORT_ROW, gradingStatus: "graded", criteriaResults, rubric },
+    ]);
+
+    expect(q.gradingStatus).toBe("graded");
+    expect(q.criteriaResults).toEqual(criteriaResults);
+    expect(q.rubric).toEqual(rubric);
+  });
+
+  it("passes a failed row's null criteria and live rubric through", () => {
+    const rubric = [
+      { id: "c1", name: "Correct answer", description: "The correct term.", weight: 100 },
+    ];
+    const [q] = mapAnswerRows([
+      {
+        ...SHORT_ROW,
+        points: null,
+        gradingStatus: "failed",
+        criteriaResults: null,
+        rubric,
+      },
+    ]);
+
+    expect(q.points).toBeNull();
+    expect(q.gradingStatus).toBe("failed");
+    expect(q.criteriaResults).toBeNull();
+    expect(q.rubric).toEqual(rubric);
   });
 });
 

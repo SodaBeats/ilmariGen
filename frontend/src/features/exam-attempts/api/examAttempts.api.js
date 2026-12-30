@@ -35,9 +35,9 @@ export const examAttemptsApi = {
     };
   },
 
-  /** GET /api/quizzes/:quizId/attempts/:attemptId → { questions, attemptRemarks }.
+  /** GET /api/quizzes/:quizId/attempts/:attemptId → { questions, attemptRemarks, attemptStatus }.
       The header (score/date/student) reads the list row instead. A stale
-      backend that omits attemptRemarks normalizes to null. Empty questions
+      backend that omits attemptRemarks/attemptStatus normalizes to null. Empty questions
       is a normal state — e.g. questions added after the submission. */
   async attemptDetail(quizId, attemptId) {
     const result = await apiRequest(
@@ -49,6 +49,7 @@ export const examAttemptsApi = {
     return {
       questions: payload.questions ?? [],
       attemptRemarks: payload.attemptRemarks ?? null,
+      attemptStatus: payload.attemptStatus ?? null,
     };
   },
 };

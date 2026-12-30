@@ -81,24 +81,26 @@ describe("examAttempts.api", () => {
     ];
     const attemptRemarks = "Strengths: Multiplication facts. Gaps: Fractions.";
     fetchMock.mockResolvedValue(
-      jsonResponse(200, { success: true, questions, attemptRemarks }),
+      jsonResponse(200, { success: true, questions, attemptRemarks, attemptStatus: "completed" }),
     );
 
     await expect(examAttemptsApi.attemptDetail(7, 1003)).resolves.toEqual({
       questions,
       attemptRemarks,
+      attemptStatus: "completed",
     });
     expect(fetchMock.mock.calls[0][0]).toBe(
       "http://localhost:3000/api/quizzes/7/attempts/1003",
     );
   });
 
-  it("normalizes a missing payload to empty questions and null remarks", async () => {
+  it("normalizes a missing payload to empty questions and null remarks/status", async () => {
     fetchMock.mockResolvedValue(jsonResponse(200, { success: true }));
 
     await expect(examAttemptsApi.attemptDetail(7, 1003)).resolves.toEqual({
       questions: [],
       attemptRemarks: null,
+      attemptStatus: null,
     });
   });
 

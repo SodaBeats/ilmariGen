@@ -359,12 +359,16 @@ router.get(
         points: row.points, // null for failed answers — never coerced to 0
         maxPoints: row.maxPoints,
         remarks: row.remarks,
+        criteriaResults: row.criteriaResults,
+        gradingStatus: row.gradingStatus,
+        rubric: row.rubric,
       }));
 
       return res.status(200).json({
         success: true,
         questions,
         attemptRemarks: attempt.attemptRemarks ?? null,
+        attemptStatus: attempt.status ?? null,
       });
     } catch (error) {
       return next(error);

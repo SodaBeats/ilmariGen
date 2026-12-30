@@ -77,6 +77,9 @@ export const AttemptAnswersRepo = {
         isCorrect: attempt_answers_db.is_correct,
         points: attempt_answers_db.points,
         remarks: attempt_answers_db.remarks,
+        criteriaResults: attempt_answers_db.criteria_results,
+        gradingStatus: attempt_answers_db.grading_status,
+        rubric: questions_db.rubric,
       })
       .from(attempt_answers_db)
       .innerJoin(
