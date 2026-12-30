@@ -42,8 +42,9 @@ export const AttemptAnswersRepo = {
     attemptId: number,
     questionId: number,
     data: AnswerGradingUpdate,
+    tx: QueryClient = db,
   ) {
-    const [updated] = await db
+    const [updated] = await tx
       .update(attempt_answers_db)
       .set(data)
       .where(
@@ -76,6 +77,32 @@ export const AttemptAnswersRepo = {
         isCorrect: attempt_answers_db.is_correct,
         points: attempt_answers_db.points,
         remarks: attempt_answers_db.remarks,
+      })
+      .from(attempt_answers_db)
+      .innerJoin(
+        questions_db,
+        eq(attempt_answers_db.question_id, questions_db.id),
+      )
+      .where(eq(attempt_answers_db.attempt_id, attemptId))
+      .orderBy(asc(attempt_answers_db.id));
+
+    return rows;
+  },
+
+  //one attempt's answer rows with the grading inputs the manual re-grading
+  //PUT needs (stored snapshot + live rubric/max_points), submission order.
+  //Tx-aware so the route can re-read inside its transaction.
+  async getAttemptAnswersForGrading(attemptId: number, tx: QueryClient = db) {
+    const rows = await tx
+      .select({
+        questionId: attempt_answers_db.question_id,
+        points: attempt_answers_db.points,
+        isCorrect: attempt_answers_db.is_correct,
+        remarks: attempt_answers_db.remarks,
+        criteriaResults: attempt_answers_db.criteria_results,
+        gradingStatus: attempt_answers_db.grading_status,
+        maxPoints: questions_db.max_points,
+        rubric: questions_db.rubric,
       })
       .from(attempt_answers_db)
       .innerJoin(
