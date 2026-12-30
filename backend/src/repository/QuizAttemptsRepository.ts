@@ -106,13 +106,20 @@ export const QuizAttemptsRepo = {
   },
 
   //get one attempt scoped to its quiz (attempts page detail)
-  async getAttemptForQuiz(attemptId: number, quizId: number) {
-    const [attempt] = await db
+  async getAttemptForQuiz(
+    attemptId: number,
+    quizId: number,
+    tx: QueryClient = db,
+  ) {
+    const [attempt] = await tx
       .select({
         id: quiz_attempts_db.id,
         quizId: quiz_attempts_db.quiz_id,
         status: quiz_attempts_db.status,
         attemptRemarks: quiz_attempts_db.attempt_remarks,
+        rawScore: quiz_attempts_db.raw_score,
+        maxPossibleScore: quiz_attempts_db.max_possible_score,
+        score: quiz_attempts_db.score,
       })
       .from(quiz_attempts_db)
       .where(
@@ -124,6 +131,40 @@ export const QuizAttemptsRepo = {
       .limit(1);
 
     return attempt ?? null;
+  },
+
+  //Apply recomputed totals/status after manual re-grading, scoped to the
+  //attempt's quiz. Returns the updated attempt totals (null when the
+  //attempt is not under this quiz).
+  async updateAttemptTotals(
+    attemptId: number,
+    quizId: number,
+    data: {
+      status?: string;
+      raw_score?: number;
+      max_possible_score?: number;
+      score?: number;
+      attempt_remarks?: string;
+    },
+    tx: QueryClient = db,
+  ) {
+    const [updated] = await tx
+      .update(quiz_attempts_db)
+      .set(data)
+      .where(
+        and(
+          eq(quiz_attempts_db.id, attemptId),
+          eq(quiz_attempts_db.quiz_id, quizId),
+        ),
+      )
+      .returning({
+        id: quiz_attempts_db.id,
+        status: quiz_attempts_db.status,
+        rawScore: quiz_attempts_db.raw_score,
+        maxPossibleScore: quiz_attempts_db.max_possible_score,
+        score: quiz_attempts_db.score,
+      });
+    return updated ?? null;
   },
 
   //one student's own attempt for the results-summary endpoint (user-scoped)

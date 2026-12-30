@@ -81,24 +81,58 @@ describe("examAttempts.api", () => {
     ];
     const attemptRemarks = "Strengths: Multiplication facts. Gaps: Fractions.";
     fetchMock.mockResolvedValue(
-      jsonResponse(200, { success: true, questions, attemptRemarks }),
+      jsonResponse(200, { success: true, questions, attemptRemarks, attemptStatus: "completed" }),
     );
 
     await expect(examAttemptsApi.attemptDetail(7, 1003)).resolves.toEqual({
       questions,
       attemptRemarks,
+      attemptStatus: "completed",
     });
     expect(fetchMock.mock.calls[0][0]).toBe(
       "http://localhost:3000/api/quizzes/7/attempts/1003",
     );
   });
 
-  it("normalizes a missing payload to empty questions and null remarks", async () => {
+  it("normalizes a missing payload to empty questions and null remarks/status", async () => {
     fetchMock.mockResolvedValue(jsonResponse(200, { success: true }));
 
     await expect(examAttemptsApi.attemptDetail(7, 1003)).resolves.toEqual({
       questions: [],
       attemptRemarks: null,
+      attemptStatus: null,
+    });
+  });
+
+  it("saves detailed grading via PUT with a { questions } body and unwraps attempt/questions", async () => {
+    const questions = [
+      {
+        questionId: 22,
+        criteria: [{ criterion_id: "c1", level: "complete", reason: "Done." }],
+      },
+    ];
+    const attempt = { id: 1003, status: "completed", rawScore: 18.6, maxPossibleScore: 21, score: 88 };
+    fetchMock.mockResolvedValue(
+      jsonResponse(200, { success: true, attempt, questions: [{ questionId: 22, points: 10 }] }),
+    );
+
+    await expect(examAttemptsApi.saveDetailedGrading(7, 1003, questions)).resolves.toEqual({
+      attempt,
+      questions: [{ questionId: 22, points: 10 }],
+    });
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      "http://localhost:3000/api/quizzes/7/attempts/1003/grading",
+    );
+    expect(fetchMock.mock.calls[0][1].method).toBe("PUT");
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ questions });
+  });
+
+  it("normalizes a missing grading-save payload to null attempt and empty questions", async () => {
+    fetchMock.mockResolvedValue(jsonResponse(200, { success: true }));
+
+    await expect(examAttemptsApi.saveDetailedGrading(7, 1003, [])).resolves.toEqual({
+      attempt: null,
+      questions: [],
     });
   });
 

@@ -10,7 +10,9 @@
 //       needs-review attempt while graded siblings keep their results
 //   GET /api/quizzes/:quizId/attempts/:attemptId
 //     — maxPoints reported from stored max_points; a failed row's points
-//       pass through as null (never coerced to 0) with no criteria exposure
+//       pass through as null (never coerced to 0); grading fields
+//       (criteriaResults/gradingStatus/rubric/attemptStatus) exposed for
+//       the teacher detailed grading view
 //
 // Hermetic by design: gradeRubricAnswers and getSummaryRemarks are replaced
 // with jest.unstable_mockModule, so no AI API calls are made. ESM imports
@@ -53,6 +55,19 @@ const withRetryMock = jest.fn<
 
 jest.unstable_mockModule('../../services/gradeReasoning.js', () => ({
   gradeRubricAnswers: gradeRubricMock,
+  // Present only so modules importing them (the manual re-grading PUT route)
+  // link under this mock; this suite never calls the PUT endpoint (its
+  // coverage lives in attemptGrading.int.test.ts against the real service).
+  LEVEL_SCORES: {
+    unrelated: 0,
+    partly_wrong: 4,
+    correct_but_lacking: 7,
+    minor_gaps: 9,
+    complete: 10,
+  },
+  computeManualRubricOutcome: () => {
+    throw new Error('computeManualRubricOutcome not stubbed in quizSubmit.int.test.ts');
+  },
   // Deterministic stand-in for the real per-type resolver: echoes the type it
   // was asked about so tests can assert the route passed each call its own
   // type's config. Model assertions stay env-independent (real resolver env
@@ -821,6 +836,7 @@ describe('GET /api/quizzes/:quizId/attempts/:attemptId', () => {
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
     expect(res.body.attemptRemarks).toBe(SUMMARY);
+    expect(res.body.attemptStatus).toBe('completed');
     expect(res.body.questions).toHaveLength(6);
 
     const byId = (questionId: number) => {
@@ -843,13 +859,14 @@ describe('GET /api/quizzes/:quizId/attempts/:attemptId', () => {
   });
 
   // depends on the 500 test above having persisted the failure attempt's rows
-  it('200 — failed row reports points:null with stored maxPoints, criteria never exposed', async () => {
+  it('200 — failed row reports points:null, gradingStatus failed, live rubric, and null criteria', async () => {
     const res = await request(app)
       .get(`/api/quizzes/${seededQuizId}/attempts/${failureAttemptId}`)
       .set(authHeader(teacherToken));
 
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
+    expect(res.body.attemptStatus).toBe('needs-review');
 
     const byId = (questionId: number) => {
       const q = res.body.questions.find(
@@ -859,6 +876,9 @@ describe('GET /api/quizzes/:quizId/attempts/:attemptId', () => {
       return q as {
         maxPoints: number;
         points: number | null;
+        gradingStatus: string;
+        criteriaResults: unknown;
+        rubric: unknown;
         [key: string]: unknown;
       };
     };
@@ -866,14 +886,18 @@ describe('GET /api/quizzes/:quizId/attempts/:attemptId', () => {
     const failed = byId(shortId);
     expect(failed.points).toBeNull(); // never coerced to 0
     expect(failed.maxPoints).toBe(10);
-    // Store-only decision: grading internals are written but never sent.
-    expect(failed).not.toHaveProperty('criteria_results');
-    expect(failed).not.toHaveProperty('criteriaResults');
-    expect(failed).not.toHaveProperty('grading_status');
-    expect(failed).not.toHaveProperty('gradingStatus');
+    expect(failed.gradingStatus).toBe('failed');
+    expect(failed.criteriaResults).toBeNull();
+    expect(failed.rubric).toEqual(SHORT_RUBRIC);
 
-    // Graded siblings on the same needs-review attempt keep their points.
-    expect(byId(genId).points).toBe(7.6);
+    // Graded siblings on the same needs-review attempt keep their points
+    // and expose their stored criteria snapshot.
+    const gen = byId(genId);
+    expect(gen.points).toBe(7.6);
+    expect(gen.gradingStatus).toBe('graded');
+    expect(gen.criteriaResults).toEqual(outcomeFor(genId).criteriaResults);
+    expect(gen.rubric).toEqual(GEN_RUBRIC);
     expect(byId(mcId).points).toBe(3);
+    expect(byId(mcId).rubric).toBeNull();
   });
 });

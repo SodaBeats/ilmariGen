@@ -33,6 +33,7 @@ jest.unstable_mockModule('../../lib/aiClient.js', () => ({
 const { AiHttpError } = await import('../../lib/aiClient.js');
 const {
   buildRubricGradingSystemPrompt,
+  computeManualRubricOutcome,
   computeRubricPoints,
   gradeRubricAnswers,
   parseRubricBatchResults,
@@ -142,6 +143,96 @@ describe('computeRubricPoints', () => {
     expect(
       computeRubricPoints(10, RUBRIC, grades({ c1: 'complete', c2: 'unrelated' })),
     ).toBe(6);
+  });
+});
+
+describe('computeManualRubricOutcome', () => {
+  const ordered = [
+    { id: 'c1', name: 'Accuracy', weight: 60 },
+    { id: 'c2', name: 'Reasoning', weight: 40 },
+  ];
+
+  it('recomputes weighted points, trims reasons, and derives remarks from below-complete criteria', () => {
+    const outcome = computeManualRubricOutcome(
+      ordered,
+      {
+        c1: { level: 'complete', reason: '  Fully met.  ' },
+        c2: { level: 'partly_wrong', reason: ' Thin explanation. ' },
+      },
+      10,
+    );
+
+    expect(outcome).toEqual({
+      points: 7.6,
+      criteriaResults: [
+        { criterion_id: 'c1', name: 'Accuracy', weight: 60, level: 'complete', reason: 'Fully met.' },
+        { criterion_id: 'c2', name: 'Reasoning', weight: 40, level: 'partly_wrong', reason: 'Thin explanation.' },
+      ],
+      remarks: 'Thin explanation.',
+      isCorrect: true,
+    });
+  });
+
+  it('keeps authoritative order regardless of submitted map order', () => {
+    const outcome = computeManualRubricOutcome(
+      ordered,
+      {
+        c2: { level: 'complete', reason: 'Done.' },
+        c1: { level: 'complete', reason: 'Done.' },
+      },
+      10,
+    );
+
+    expect(outcome.criteriaResults.map((r) => r.criterion_id)).toEqual(['c1', 'c2']);
+    expect(outcome.points).toBe(10);
+    expect(outcome.remarks).toBeNull();
+  });
+
+  it('applies the positional zero gate when the first criterion is unrelated', () => {
+    const outcome = computeManualRubricOutcome(
+      ordered,
+      {
+        c1: { level: 'unrelated', reason: 'Off topic.' },
+        c2: { level: 'complete', reason: 'Fully met.' },
+      },
+      10,
+    );
+
+    expect(outcome.points).toBe(0);
+    expect(outcome.isCorrect).toBe(false);
+    expect(outcome.remarks).toBe('Off topic.');
+  });
+
+  it('skips blank reasons in remarks (blank reasons are allowed for manual grades)', () => {
+    const outcome = computeManualRubricOutcome(
+      ordered,
+      {
+        c1: { level: 'complete', reason: '' },
+        c2: { level: 'minor_gaps', reason: '   ' },
+      },
+      10,
+    );
+
+    expect(outcome.points).toBe(9.6);
+    expect(outcome.remarks).toBeNull();
+    expect(outcome.criteriaResults.map((r) => r.reason)).toEqual(['', '']);
+  });
+
+  it('isCorrect boundary: exactly 70% counts, below 70% does not', () => {
+    const single = [{ id: 'c1', name: 'Accuracy', weight: 100 }];
+
+    expect(
+      computeManualRubricOutcome(single, { c1: { level: 'correct_but_lacking', reason: '' } }, 10).isCorrect,
+    ).toBe(true); // 7.0 of 10
+    expect(
+      computeManualRubricOutcome(single, { c1: { level: 'partly_wrong', reason: '' } }, 10).isCorrect,
+    ).toBe(false); // 4.0 of 10
+  });
+
+  it('throws when a criterion grade is missing', () => {
+    expect(() =>
+      computeManualRubricOutcome(ordered, { c1: { level: 'complete', reason: 'x' } }, 10),
+    ).toThrow('Missing criterion grade: c2');
   });
 });
 

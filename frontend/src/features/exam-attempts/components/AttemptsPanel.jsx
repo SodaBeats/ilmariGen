@@ -33,6 +33,7 @@ export function AttemptsPanel({
   quizId,
   selectedAttempt,
   onBack,
+  onAttemptSaved,
 }) {
   const listRef = useRef(null);
   const restoreListFocusRef = useRef(false);
@@ -71,6 +72,7 @@ export function AttemptsPanel({
             quizId={quizId}
             attemptId={selectedAttempt.attempt.id}
             onBack={handleBack}
+            onAttemptSaved={onAttemptSaved}
           />
         </div>
       </div>

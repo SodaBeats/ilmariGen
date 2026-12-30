@@ -247,6 +247,77 @@ export const computeRubricPoints = (
   gradesByCriterionId: Readonly<Record<string, RubricCriterionGrade>>,
 ): number => rubricHundredths(maxPoints, rubric, gradesByCriterionId) / 100;
 
+/** One teacher-submitted criterion grade (manual re-grading): level + free-text reason. */
+export type ManualCriterionGrade = {
+  level: RubricLevel;
+  reason: string;
+};
+
+/**
+ * Outcome of a teacher's manual per-criterion grades for one question.
+ * `orderedCriteria` is authoritative for order, name and weight (the stored
+ * snapshot for graded rows, the live rubric for freshly graded rows); the
+ * submitted map only supplies level + reason per criterion_id. Mirrors the
+ * LLM outcome rules (zero gate, ≥70% isCorrect) with one deviation: blank
+ * reasons are allowed and skipped when deriving remarks.
+ */
+export const computeManualRubricOutcome = (
+  orderedCriteria: readonly { id: string; name: string; weight: number }[],
+  submittedByCriterionId: Readonly<Record<string, ManualCriterionGrade>>,
+  maxPoints: number,
+): RubricQuestionOutcome => {
+  const gradesByCriterionId: Record<string, RubricCriterionGrade> = {};
+  for (const criterion of orderedCriteria) {
+    const submitted = submittedByCriterionId[criterion.id];
+    if (!submitted) {
+      throw new Error(`Missing criterion grade: ${criterion.id}`);
+    }
+    gradesByCriterionId[criterion.id] = {
+      criterion_id: criterion.id,
+      level: submitted.level,
+      reason: submitted.reason.trim(),
+    };
+  }
+
+  // rubricHundredths needs the full criterion shape; only id/weight are read.
+  const rubricShape = orderedCriteria.map((criterion) => ({
+    ...criterion,
+    description: '',
+  }));
+  const hundredths = rubricHundredths(
+    maxPoints,
+    rubricShape,
+    gradesByCriterionId,
+  );
+
+  const criteriaResults: StoredCriterionResult[] = orderedCriteria.map(
+    (criterion) => {
+      const grade = gradesByCriterionId[criterion.id];
+      if (!grade) {
+        throw new Error(`Missing criterion grade: ${criterion.id}`);
+      }
+      return {
+        criterion_id: criterion.id,
+        name: criterion.name,
+        weight: criterion.weight,
+        level: grade.level,
+        reason: grade.reason,
+      };
+    },
+  );
+
+  const remarksParts = criteriaResults
+    .filter((result) => result.level !== 'complete' && result.reason !== '')
+    .map((result) => result.reason);
+
+  return {
+    points: hundredths / 100,
+    criteriaResults,
+    remarks: remarksParts.length > 0 ? remarksParts.join('; ') : null,
+    isCorrect: hundredths >= 70 * maxPoints,
+  };
+};
+
 const rubricOutcomeForQuestion = (
   question: ScoreableRubricQuestion,
   criterionGrades: RubricCriterionGrade[],

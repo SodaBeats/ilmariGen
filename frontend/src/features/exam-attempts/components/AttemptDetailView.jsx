@@ -3,21 +3,24 @@
    detail modal). The body fetches the attempt's answers on mount
    (useAttemptDetail) and maps them to the view shape with mapAnswerRows;
    the header carries the student/score from the clicked list row plus the
-   arrow button that returns to the list. Two tabs sit under the header:
-   the per-question cards (default) and the attempt summary (attempt_remarks
-   as plain text). Loading / error / empty bodies render in the panel's
-   scrollable area, so the arrow stays reachable while the detail is in
-   flight or fails. */
+   arrow button that returns to the list. Three tabs sit under the header:
+   the per-question cards (default), the detailed grading view (manual
+   rubric re-grading, kept mounted-but-hidden so unsaved drafts survive
+   tab switches), and the attempt summary (attempt_remarks as plain text).
+   Loading / error / empty bodies render in the panel's scrollable area,
+   so the arrow stays reachable while the detail is in flight or fails. */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Spinner } from "../../../components/ui/Spinner";
 import { ErrorState } from "../../../components/ui/ErrorState";
 import { EmptyState } from "../../../components/ui/EmptyState";
+import { ConfirmDialog } from "../../../components/ui/ConfirmDialog";
 import { isReasoningQuestionType } from "../../../lib/questionTypes.js";
 import { formatSubmittedAt } from "../lib/format.js";
 import { mapAnswerRows } from "../lib/attemptQuestions.js";
 import { useAttemptDetail } from "../api/queries.js";
 import { AttemptDetailTabs } from "./AttemptDetailTabs";
+import { DetailedGradingView } from "./DetailedGradingView";
 import { StudentAvatar } from "./StudentAvatar";
 
 function BackIcon() {
@@ -157,25 +160,48 @@ export function AttemptDetailView({
   quizId,
   attemptId,
   onBack,
+  onAttemptSaved,
 }) {
   const backRef = useRef(null);
   const [activeTab, setActiveTab] = useState("detail");
+  // The grading view mounts on first visit to its tab, then stays mounted
+  // (hidden) so drafts survive tab switches — but never-opened attempts
+  // don't carry a second copy of every question in the DOM.
+  const [gradingOpened, setGradingOpened] = useState(false);
+  const [gradingDirty, setGradingDirty] = useState(false);
+  const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
   const detailQuery = useAttemptDetail(quizId, attemptId);
+
+  // Memoized so the grading view's draft-reset effect only fires when the
+  // loaded data actually changes (post-save refetch), not on local edits.
+  const mappedQuestions = useMemo(
+    () =>
+      detailQuery.data ? mapAnswerRows(detailQuery.data.questions) : [],
+    [detailQuery.data],
+  );
 
   // Land keyboard focus on the arrow so the view can be left without a mouse.
   useEffect(() => {
     backRef.current?.focus();
   }, []);
 
-  let body;
+  const handleBack = () => {
+    if (gradingDirty) {
+      setConfirmDiscardOpen(true);
+    } else {
+      onBack();
+    }
+  };
+
+  let sideBody;
   if (detailQuery.isPending) {
-    body = (
+    sideBody = (
       <div className="flex items-center justify-center py-10">
         <Spinner />
       </div>
     );
   } else if (detailQuery.isError) {
-    body = (
+    sideBody = (
       <div className="flex items-center justify-center py-10">
         <ErrorState
           message={
@@ -187,7 +213,7 @@ export function AttemptDetailView({
     );
   } else if (activeTab === "summary") {
     const summary = detailQuery.data.attemptRemarks;
-    body = isMissingSummary(summary) ? (
+    sideBody = isMissingSummary(summary) ? (
       <EmptyState message="No summary available for this attempt" />
     ) : (
       <p className="text-sm leading-relaxed text-inkondark whitespace-pre-line">
@@ -195,13 +221,12 @@ export function AttemptDetailView({
       </p>
     );
   } else {
-    const questions = mapAnswerRows(detailQuery.data.questions);
-    body =
-      questions.length === 0 ? (
+    sideBody =
+      mappedQuestions.length === 0 ? (
         <EmptyState message="No answers recorded for this attempt" />
       ) : (
         <div className="space-y-3">
-          {questions.map((question) => (
+          {mappedQuestions.map((question) => (
             <QuestionCard key={question.id} question={question} />
           ))}
         </div>
@@ -219,7 +244,7 @@ export function AttemptDetailView({
         <button
           ref={backRef}
           type="button"
-          onClick={onBack}
+          onClick={handleBack}
           aria-label="Back to attempts list"
           className="shrink-0 w-8 h-8 rounded-md flex items-center justify-center text-muted hover:text-inkondark hover:bg-muted/10 transition-colors"
         >
@@ -239,10 +264,60 @@ export function AttemptDetailView({
         </div>
       </header>
 
-      <AttemptDetailTabs activeTab={activeTab} onChange={setActiveTab} />
+      <AttemptDetailTabs
+        activeTab={activeTab}
+        onChange={(tab) => {
+          setActiveTab(tab);
+          if (tab === "grading") setGradingOpened(true);
+        }}
+      />
 
-      {/* Scrollable body */}
-      <div className="flex-1 min-h-0 overflow-y-auto p-3">{body}</div>
+      {/* Scrollable body. The grading view stays mounted (hidden) across
+          tab switches so unsaved drafts survive; loading/error replace
+          both bodies. */}
+      <div className="flex-1 min-h-0 flex flex-col">
+        {detailQuery.isPending || detailQuery.isError ? (
+          <div className="flex-1 min-h-0 overflow-y-auto p-3">{sideBody}</div>
+        ) : (
+          <>
+            <div
+              className={
+                activeTab === "grading"
+                  ? "hidden"
+                  : "flex-1 min-h-0 overflow-y-auto p-3"
+              }
+            >
+              {sideBody}
+            </div>
+            {gradingOpened && (
+              <DetailedGradingView
+                className={
+                  activeTab === "grading" ? "flex flex-col flex-1 min-h-0" : "hidden"
+                }
+                quizId={quizId}
+                attemptId={attemptId}
+                questions={mappedQuestions}
+                attemptStatus={detailQuery.data?.attemptStatus ?? null}
+                onDirtyChange={setGradingDirty}
+                onAttemptSaved={(totals) => onAttemptSaved?.(attemptId, totals)}
+              />
+            )}
+          </>
+        )}
+      </div>
+
+      <ConfirmDialog
+        open={confirmDiscardOpen}
+        title="Discard unsaved grading changes?"
+        message="You have modified rubric grades that have not been saved. If you leave now, those changes will be lost."
+        confirmLabel="Discard changes"
+        cancelLabel="Keep editing"
+        onConfirm={() => {
+          setConfirmDiscardOpen(false);
+          onBack();
+        }}
+        onCancel={() => setConfirmDiscardOpen(false)}
+      />
     </div>
   );
 }

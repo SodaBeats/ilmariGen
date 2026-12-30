@@ -18,6 +18,13 @@ import { AttemptAnswersRepo } from '../repository/AttemptsAnswersRepo.js';
 import { db } from '../db/db.js';
 import { QuizAccessRepo } from '../repository/QuizAccessRepo.js';
 import { rejectIfQuizLocked } from '../utils/quizLock.util.js';
+import {
+  LEVEL_SCORES,
+  computeManualRubricOutcome,
+} from '../services/gradeReasoning.js';
+import type { RubricLevel } from '../services/gradeReasoning.js';
+import type { CriterionResultRow } from '../repository/AttemptsAnswersRepo.js';
+import type { RubricCriterion } from '../types/gradingType.js';
 
 const router = express.Router();
 
@@ -352,14 +359,315 @@ router.get(
         points: row.points, // null for failed answers — never coerced to 0
         maxPoints: row.maxPoints,
         remarks: row.remarks,
+        criteriaResults: row.criteriaResults,
+        gradingStatus: row.gradingStatus,
+        rubric: row.rubric,
       }));
 
       return res.status(200).json({
         success: true,
         questions,
         attemptRemarks: attempt.attemptRemarks ?? null,
+        attemptStatus: attempt.status ?? null,
       });
     } catch (error) {
+      return next(error);
+    }
+  },
+);
+
+//Error carrying an HTTP status, thrown inside the grading transaction and
+//mapped back to a response by the PUT handler below.
+type HttpStatusError = Error & { statusCode: number };
+const httpError = (statusCode: number, message: string): HttpStatusError =>
+  Object.assign(new Error(message), { statusCode });
+
+// ROUTER TO SAVE MANUAL RUBRIC RE-GRADING (detailed grading view) --------
+// One PUT for the whole attempt carrying only the questions the teacher
+// changed. All validation + writes run in one transaction against a fresh
+// re-read; points/remarks/is_correct and (when fully graded) the attempt
+// totals are recomputed server-side — client-sent points are never trusted.
+router.put(
+  '/:quizId/attempts/:attemptId/grading',
+  userBasedRateLimiter(5, 10),
+  async (req, res, next) => {
+    const quizId = Number(req.params.quizId);
+    const attemptId = Number(req.params.attemptId);
+    if (Number.isNaN(quizId) || Number.isNaN(attemptId)) {
+      return res
+        .status(400)
+        .json({ success: false, message: 'Invalid Quiz or Attempt ID' });
+    }
+
+    //Basic payload shape (exact criterion-set validation needs the DB read).
+    const rawQuestions = req.body?.questions;
+    if (!Array.isArray(rawQuestions) || rawQuestions.length === 0) {
+      return res
+        .status(400)
+        .json({ success: false, message: 'No grading changes supplied' });
+    }
+
+    const submitted: Array<{
+      questionId: number;
+      criteria: Map<string, { level: RubricLevel; reason: string }>;
+    }> = [];
+    const seenQuestionIds = new Set<number>();
+    for (const item of rawQuestions) {
+      const questionId = item?.questionId;
+      if (!Number.isInteger(questionId)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Each grading change needs an integer questionId',
+        });
+      }
+      if (seenQuestionIds.has(questionId)) {
+        return res.status(400).json({
+          success: false,
+          message: `Duplicate grading change for question ${questionId}`,
+        });
+      }
+      seenQuestionIds.add(questionId);
+
+      const rawCriteria = item?.criteria;
+      if (!Array.isArray(rawCriteria) || rawCriteria.length === 0) {
+        return res.status(400).json({
+          success: false,
+          message: `Question ${questionId} needs at least one criterion grade`,
+        });
+      }
+
+      const criteria = new Map<
+        string,
+        { level: RubricLevel; reason: string }
+      >();
+      for (const criterion of rawCriteria) {
+        const criterionId = criterion?.criterion_id;
+        if (typeof criterionId !== 'string' || criterionId.trim() === '') {
+          return res.status(400).json({
+            success: false,
+            message: `Question ${questionId} has a criterion without an id`,
+          });
+        }
+        if (criteria.has(criterionId)) {
+          return res.status(400).json({
+            success: false,
+            message: `Duplicate grade for criterion ${criterionId} on question ${questionId}`,
+          });
+        }
+        if (
+          typeof criterion.level !== 'string' ||
+          !(criterion.level in LEVEL_SCORES)
+        ) {
+          return res.status(400).json({
+            success: false,
+            message: `Invalid level for criterion ${criterionId} on question ${questionId}`,
+          });
+        }
+        if (typeof criterion.reason !== 'string') {
+          return res.status(400).json({
+            success: false,
+            message: `Reason for criterion ${criterionId} on question ${questionId} must be text`,
+          });
+        }
+        criteria.set(criterionId, {
+          level: criterion.level as RubricLevel,
+          reason: criterion.reason.trim(),
+        });
+      }
+      submitted.push({ questionId, criteria });
+    }
+
+    try {
+      const quizInfo = await UserQuizzesRepository.getQuizById(quizId);
+      if (!quizInfo || quizInfo.user_id !== req.user.id) {
+        return res
+          .status(404)
+          .json({ success: false, message: 'Quiz not found' });
+      }
+
+      const attempt = await QuizAttemptsRepo.getAttemptForQuiz(
+        attemptId,
+        quizId,
+      );
+      if (!attempt) {
+        return res
+          .status(404)
+          .json({ success: false, message: 'Attempt not found' });
+      }
+      if (attempt.status !== 'completed' && attempt.status !== 'needs-review') {
+        return res.status(409).json({
+          success: false,
+          message: 'Attempt is not ready for grading edits',
+        });
+      }
+
+      const result = await db.transaction(async (tx) => {
+        const freshAttempt = await QuizAttemptsRepo.getAttemptForQuiz(
+          attemptId,
+          quizId,
+          tx,
+        );
+        if (!freshAttempt) {
+          throw httpError(404, 'Attempt not found');
+        }
+        if (
+          freshAttempt.status !== 'completed' &&
+          freshAttempt.status !== 'needs-review'
+        ) {
+          throw httpError(409, 'Attempt is not ready for grading edits');
+        }
+
+        const rows = await AttemptAnswersRepo.getAttemptAnswersForGrading(
+          attemptId,
+          tx,
+        );
+        const rowByQuestionId = new Map(rows.map((row) => [row.questionId, row]));
+
+        const updatedQuestions: Array<{
+          questionId: number;
+          points: number;
+          isCorrect: boolean;
+          remarks: string | null;
+          gradingStatus: string;
+        }> = [];
+
+        for (const change of submitted) {
+          const row = rowByQuestionId.get(change.questionId);
+          if (!row) {
+            throw httpError(
+              400,
+              `Question ${change.questionId} is not part of this attempt`,
+            );
+          }
+
+          const stored = row.criteriaResults as CriterionResultRow[] | null;
+          let expected: Array<{ id: string; name: string; weight: number }>;
+          if (stored != null) {
+            expected = stored.map((criterion) => ({
+              id: criterion.criterion_id,
+              name: criterion.name,
+              weight: criterion.weight,
+            }));
+          } else if (row.gradingStatus === 'failed') {
+            const liveRubric = row.rubric as RubricCriterion[] | null;
+            if (!Array.isArray(liveRubric) || liveRubric.length === 0) {
+              throw httpError(
+                400,
+                `Question ${change.questionId} has no rubric to grade against`,
+              );
+            }
+            expected = liveRubric.map((criterion) => ({
+              id: criterion.id,
+              name: criterion.name,
+              weight: criterion.weight,
+            }));
+          } else {
+            throw httpError(
+              400,
+              `Question ${change.questionId} has no rubric grades to edit`,
+            );
+          }
+
+          const expectedIds = new Set(expected.map((criterion) => criterion.id));
+          const matchesExactly =
+            change.criteria.size === expectedIds.size &&
+            expected.every((criterion) => change.criteria.has(criterion.id));
+          if (!matchesExactly) {
+            throw httpError(
+              400,
+              `Criteria for question ${change.questionId} do not match the question rubric`,
+            );
+          }
+
+          const outcome = computeManualRubricOutcome(
+            expected,
+            Object.fromEntries(change.criteria),
+            row.maxPoints,
+          );
+
+          await AttemptAnswersRepo.updateAnswerGrading(
+            attemptId,
+            change.questionId,
+            {
+              points: outcome.points,
+              criteria_results: outcome.criteriaResults,
+              grading_status: 'graded',
+              is_correct: outcome.isCorrect,
+              remarks: outcome.remarks,
+            },
+            tx,
+          );
+
+          row.points = outcome.points;
+          row.gradingStatus = 'graded';
+          updatedQuestions.push({
+            questionId: change.questionId,
+            points: outcome.points,
+            isCorrect: outcome.isCorrect,
+            remarks: outcome.remarks,
+            gradingStatus: 'graded',
+          });
+        }
+
+        const allGraded = rows.every((row) => row.gradingStatus === 'graded');
+        if (!allGraded) {
+          return {
+            attempt: {
+              id: freshAttempt.id,
+              status: freshAttempt.status,
+              rawScore: freshAttempt.rawScore,
+              maxPossibleScore: freshAttempt.maxPossibleScore,
+              score: freshAttempt.score,
+            },
+            questions: updatedQuestions,
+          };
+        }
+
+        //Same integer-hundredths totals math as the submit flow.
+        let rawHundredths = 0;
+        let maxPossibleScore = 0;
+        for (const row of rows) {
+          maxPossibleScore += row.maxPoints;
+          rawHundredths += Math.round((row.points ?? 0) * 100);
+        }
+        const updatedAttempt = await QuizAttemptsRepo.updateAttemptTotals(
+          attemptId,
+          quizId,
+          {
+            status: 'completed',
+            raw_score: rawHundredths / 100,
+            max_possible_score: maxPossibleScore,
+            score:
+              maxPossibleScore > 0
+                ? Math.floor(rawHundredths / maxPossibleScore)
+                : 0,
+            //Manual completion clears the automated-failure remark.
+            ...(freshAttempt.status === 'needs-review'
+              ? { attempt_remarks: 'none' }
+              : {}),
+          },
+          tx,
+        );
+        if (!updatedAttempt) {
+          throw httpError(404, 'Attempt not found');
+        }
+
+        return { attempt: updatedAttempt, questions: updatedQuestions };
+      });
+
+      return res.status(200).json({
+        success: true,
+        attempt: result.attempt,
+        questions: result.questions,
+      });
+    } catch (error) {
+      const statusCode = (error as Partial<HttpStatusError>)?.statusCode;
+      if (statusCode) {
+        return res.status(statusCode).json({
+          success: false,
+          message: (error as Error).message,
+        });
+      }
       return next(error);
     }
   },
