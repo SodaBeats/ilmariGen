@@ -1066,6 +1066,11 @@ describe("Detailed grading view tab", () => {
     const panel = screen.getByRole("region", { name: "Attempt details" });
     fireEvent.click(within(panel).getByRole("button", { name: "Detailed grading view" }));
     const cards = await gradingCards(panel);
+    // Cards default to collapsed; expand them like a teacher would.
+    for (const card of cards) {
+      const expandButton = within(card).queryByRole("button", { name: "Expand question" });
+      if (expandButton) fireEvent.click(expandButton);
+    }
     return { panel, cards };
   }
 
