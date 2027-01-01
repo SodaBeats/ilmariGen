@@ -1,6 +1,7 @@
 import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import { verifyToken } from '../middlewares/auth.middleware.js';
+import { verifyStudent } from '../middlewares/studentAuthz.middleware.js';
 import { quizAccessValidator } from '../middlewares/quizAccessValidator.middleware.js';
 import { userBasedRateLimiter } from '../middlewares/userBasedRateLimiter.middleware.js';
 import { UserQuizzesRepository } from '../repository/UserQuizzesRepository.js';
@@ -15,6 +16,7 @@ const router = express.Router();
 router.post(
   '/',
   verifyToken,
+  verifyStudent,
   userBasedRateLimiter(5, 5),
   quizAccessValidator,
   async (req: Request, res: Response, next: NextFunction) => {
@@ -113,6 +115,7 @@ router.post(
 router.get(
   '/:quizToken',
   verifyToken,
+  verifyStudent,
   userBasedRateLimiter(5, 5),
   async (req, res, next) => {
     const { quizToken } = req.params;
@@ -231,6 +234,7 @@ router.get(
 router.get(
   '/:quizToken/summary',
   verifyToken,
+  verifyStudent,
   userBasedRateLimiter(5, 5),
   async (req, res, next) => {
     const { quizToken } = req.params;
@@ -327,6 +331,7 @@ router.get(
 router.delete(
   '/:quizToken',
   verifyToken,
+  verifyStudent,
   userBasedRateLimiter(5, 5),
   async (req, res, next) => {
     const userId = Number(req.user.id);
