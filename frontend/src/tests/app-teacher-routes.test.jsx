@@ -24,7 +24,10 @@ vi.mock("../features/quizzes/pages/QuizMakerPage", () => ({
   QuizMakerPage: () => <div>Exam workstation page</div>,
 }));
 vi.mock("../features/student-quiz/pages/StudentTokenPage", () => ({
-  StudentTokenPage: () => <div>Student home</div>,
+  StudentTokenPage: () => <div>Student token page</div>,
+}));
+vi.mock("../features/student-dashboard/pages/StudentDashboardPage", () => ({
+  StudentDashboardPage: () => <div>Student dashboard</div>,
 }));
 // Mocked so the logged-out assertion can read state.from without dragging
 // the real LoginPage (query hooks, forms) into jsdom.
@@ -121,7 +124,7 @@ describe("/awaiting-verification route", () => {
       userInfo: { role: "student" },
     });
 
-    expect(screen.getByText("Student home")).toBeInTheDocument();
+    expect(screen.getByText("Student dashboard")).toBeInTheDocument();
     expect(
       screen.queryByRole("heading", { name: /awaiting verification/i }),
     ).toBeNull();
