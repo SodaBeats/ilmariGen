@@ -80,6 +80,14 @@ export const dashboardKeys = {
   expiring: (params = null) => [...dashboardKeys.all, "expiring", params],
 };
 
+// Student dashboard: every tab/page list shares `all`, so one invalidation
+// refreshes whichever tab is visible.
+export const studentDashboardKeys = {
+  all: ["student-dashboard"],
+  // list({ tab, page }) = GET /api/student/dashboard?tab=&page=
+  list: (params = null) => [...studentDashboardKeys.all, "list", params],
+};
+
 // Admin panel: stats, every users-list page/tab, and the exams list share
 // `all`, so one user mutation refreshes the stat cards and the visible list.
 export const adminKeys = {

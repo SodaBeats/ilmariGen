@@ -585,6 +585,7 @@ export const UserQuizzesRepository = {
             sql<number>`coalesce(${attemptAgg.attemptsUsed}, 0)`.as(
               'attemptsUsed',
             ),
+          maxAttempts: quizzes_db.max_attempts,
           lastAttemptAt: attemptAgg.lastAttemptAt,
           hasInProgressAttempt:
             sql<boolean>`coalesce(${attemptAgg.hasInProgressAttempt}, false)`.as(
@@ -659,6 +660,7 @@ export const UserQuizzesRepository = {
         dueDate: perQuiz.dueDate,
         questionCount: perQuiz.questionCount,
         attemptsUsed: perQuiz.attemptsUsed,
+        maxAttempts: perQuiz.maxAttempts,
         lastAttemptAt: perQuiz.lastAttemptAt,
         hasInProgressAttempt: perQuiz.hasInProgressAttempt,
         score: perQuiz.score,

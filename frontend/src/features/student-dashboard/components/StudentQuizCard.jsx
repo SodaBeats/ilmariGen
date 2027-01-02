@@ -9,12 +9,13 @@ function formatDueDate(iso) {
   });
 }
 
-// Card action, from the same attemptsUsed/dueDate rules the page derives tabs
-// with: Completed shows Retake only while attempts remain and the quiz is not
-// past due ("Closed" wins over "No attempts left" when both apply); a missed
-// quiz shows its label; everything else is Start. Start/Retake are inert
-// until the dashboard is wired to the attempt flow.
-function QuizCardAction({ quiz, now }) {
+// Card action, from the attemptsUsed/dueDate rules: Completed shows Retake
+// only while attempts remain and the quiz is not past due ("Closed" wins
+// over "No attempts left" when both apply); a missed quiz shows its label;
+// everything else is Start — disabled when an in-progress attempt already
+// exists (resume is out of scope), otherwise wired to `onStart` (inert
+// until Phase 3 passes a handler).
+function QuizCardAction({ quiz, now, onStart }) {
   const pastDue = new Date(quiz.dueDate) <= now;
 
   if (quiz.attemptsUsed > 0) {
@@ -35,8 +36,20 @@ function QuizCardAction({ quiz, now }) {
     return <StatusLabel label="Missed" />;
   }
 
+  if (quiz.hasInProgressAttempt) {
+    return (
+      <Button variant="primary" className="w-full py-2 text-sm" disabled>
+        Start
+      </Button>
+    );
+  }
+
   return (
-    <Button variant="primary" className="w-full py-2 text-sm" onClick={() => {}}>
+    <Button
+      variant="primary"
+      className="w-full py-2 text-sm"
+      onClick={() => onStart?.(quiz)}
+    >
       Start
     </Button>
   );
@@ -50,25 +63,27 @@ function StatusLabel({ label }) {
   );
 }
 
-export function StudentQuizCard({ quiz, now }) {
-  const completed = quiz.attemptsUsed > 0;
+export function StudentQuizCard({ quiz, now, onStart }) {
+  // `anyone` quizzes have no class/subject — render only the segments that
+  // exist (teacher only), joined by " · ".
+  const classLine = [quiz.className, quiz.subject, quiz.teacherName]
+    .filter(Boolean)
+    .join(" · ");
 
   return (
     <div className="flex h-full flex-col rounded-lg bg-surface border border-muted/20 p-4">
       <p className="font-display text-base font-semibold text-inkondark">{quiz.title}</p>
-      <p className="text-xs text-muted mt-1">
-        {quiz.className} · {quiz.subject} · {quiz.teacherName}
-      </p>
+      <p className="text-xs text-muted mt-1">{classLine}</p>
       <p className="text-xs text-muted mt-0.5">
         {`Due ${formatDueDate(quiz.dueDate)} · ${quiz.questionCount} questions · ${quiz.attemptsUsed}/${quiz.maxAttempts} attempts`}
       </p>
-      {completed && (
+      {quiz.score != null && (
         <p className="text-xs text-muted mt-0.5">
           {`Best score: ${quiz.score}% (${quiz.rawScore}/${quiz.maxPossibleScore})`}
         </p>
       )}
       <div className="mt-auto pt-4">
-        <QuizCardAction quiz={quiz} now={now} />
+        <QuizCardAction quiz={quiz} now={now} onStart={onStart} />
       </div>
     </div>
   );

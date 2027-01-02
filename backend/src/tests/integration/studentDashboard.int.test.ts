@@ -154,6 +154,7 @@ beforeAll(async () => {
     due: Date;
     classIds: number[];
     status?: string;
+    maxAttempts?: number;
   }[] = [
     // To do (student 1): nearest due first; the in-progress-only quiz leads.
     { title: 'StuDash In Progress Todo', accessibility: 'restricted', due: inDays(1), classIds: [classAId] },
@@ -172,8 +173,8 @@ beforeAll(async () => {
     // Completed (student 1), by last counted attempt desc:
     // needs-review (-12h) > best-score (-1d) > anyone-done (-2d) > closed (-4d).
     { title: 'StuDash Needs Review', accessibility: 'restricted', due: inDays(3), classIds: [classAId] },
-    { title: 'StuDash Best Score', accessibility: 'restricted', due: inDays(6), classIds: [classAId, classBId] },
-    { title: 'StuDash Anyone Done', accessibility: 'anyone', due: inDays(4), classIds: [] },
+    { title: 'StuDash Best Score', accessibility: 'restricted', due: inDays(6), classIds: [classAId, classBId], maxAttempts: 3 },
+    { title: 'StuDash Anyone Done', accessibility: 'anyone', due: inDays(4), classIds: [], maxAttempts: 2 },
     { title: 'StuDash Closed Completed', accessibility: 'restricted', due: inDays(-2), classIds: [classAId] },
     ...Array.from({ length: 11 }, (_, i) => ({
       title: `StuDash Page ${String(i + 1).padStart(2, '0')}`,
@@ -193,6 +194,7 @@ beforeAll(async () => {
         status: quiz.status ?? 'published',
         accessibility: quiz.accessibility,
         due_date: quiz.due,
+        max_attempts: quiz.maxAttempts ?? 1,
       })),
     )
     .returning({
@@ -506,6 +508,7 @@ describe('student dashboard endpoint', () => {
       className: 'StuDash Class A',
       subject: 'Algebra',
       attemptsUsed: 2,
+      maxAttempts: 3,
       score: 85,
       rawScore: 17,
       maxPossibleScore: 20,
@@ -525,6 +528,7 @@ describe('student dashboard endpoint', () => {
       subject: null,
       teacherName: 'StuDash Teacher',
       attemptsUsed: 1,
+      maxAttempts: 2,
       score: 70,
       rawScore: 14,
       maxPossibleScore: 20,

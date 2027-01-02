@@ -3,12 +3,12 @@ import { useNavigate } from "react-router-dom";
 import { AuthContext } from "../../../app/providers/AuthProvider";
 import { Button } from "../../../components/ui/Button";
 import { EmptyState } from "../../../components/ui/EmptyState";
+import { ErrorState } from "../../../components/ui/ErrorState";
 import { Pagination } from "../../../components/ui/Pagination";
+import { Spinner } from "../../../components/ui/Spinner";
 import { StudentDashboardLayout } from "../components/StudentDashboardLayout";
 import { StudentQuizCard } from "../components/StudentQuizCard";
-import { MOCK_QUIZZES } from "../lib/mockData";
-
-const PAGE_SIZE = 10;
+import { useStudentDashboardQuizzes } from "../api/queries.js";
 
 const TABS = [
   { id: "todo", label: "To do" },
@@ -22,26 +22,16 @@ const EMPTY_MESSAGES = {
   missed: "No missed quizzes",
 };
 
-// A quiz sits in exactly one tab: any attempt → Completed; no attempts and
-// not past due → To do; no attempts and past due → Missed.
-function getQuizTab(quiz, now) {
-  if (quiz.attemptsUsed > 0) return "completed";
-  return new Date(quiz.dueDate) > now ? "todo" : "missed";
-}
-
-// To do: nearest due date first. Completed: most recent attempt first.
-// Missed: most recently due first.
-const SORTERS = {
-  todo: (a, b) => new Date(a.dueDate) - new Date(b.dueDate),
-  completed: (a, b) => new Date(b.lastAttemptAt) - new Date(a.lastAttemptAt),
-  missed: (a, b) => new Date(b.dueDate) - new Date(a.dueDate),
-};
-
 export function StudentDashboardPage() {
   const { userInfo } = useContext(AuthContext);
   const navigate = useNavigate();
   const [tab, setTab] = useState("todo");
   const [page, setPage] = useState(1);
+
+  const { data, isPending, isError, refetch } = useStudentDashboardQuizzes({
+    tab,
+    page,
+  });
 
   // Switching tabs resets to page 1 (the AdminUsersPage pattern).
   const handleTab = (nextTab) => {
@@ -54,11 +44,7 @@ export function StudentDashboardPage() {
   const displayName = [firstName, lastName].filter(Boolean).join(" ");
 
   const now = new Date();
-  const quizzes = MOCK_QUIZZES.filter((quiz) => getQuizTab(quiz, now) === tab).sort(
-    SORTERS[tab],
-  );
-  const totalPages = Math.max(1, Math.ceil(quizzes.length / PAGE_SIZE));
-  const pageQuizzes = quizzes.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+  const quizzes = data?.items ?? [];
 
   return (
     <StudentDashboardLayout>
@@ -95,17 +81,35 @@ export function StudentDashboardPage() {
         ))}
       </div>
 
-      {pageQuizzes.length > 0 ? (
+      {/* Body swaps by query state; header/tabs stay mounted. */}
+      {isPending ? (
+        <div className="flex items-center justify-center py-6">
+          <Spinner />
+        </div>
+      ) : isError ? (
+        <div className="flex flex-col items-center">
+          <ErrorState message="Failed to load quizzes" />
+          <Button
+            variant="secondary"
+            className="px-4 py-2 text-sm"
+            onClick={() => refetch()}
+          >
+            Try again
+          </Button>
+        </div>
+      ) : quizzes.length > 0 ? (
         <>
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4 lg:gap-6">
-            {pageQuizzes.map((quiz) => (
+            {quizzes.map((quiz) => (
               <StudentQuizCard key={quiz.id} quiz={quiz} now={now} />
             ))}
           </div>
 
-          {totalPages > 1 && (
-            <Pagination page={page} totalPages={totalPages} onPageChange={setPage} />
-          )}
+          <Pagination
+            page={data.page}
+            totalPages={data.totalPages}
+            onPageChange={setPage}
+          />
         </>
       ) : (
         <div className="rounded-lg bg-surface border border-muted/20 p-4">
