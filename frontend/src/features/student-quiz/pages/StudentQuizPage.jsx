@@ -1,5 +1,11 @@
 import { useState, useContext, useCallback, useEffect } from "react";
-import { useParams, useNavigate, useBeforeUnload } from "react-router-dom";
+import {
+  useParams,
+  useNavigate,
+  useBeforeUnload,
+  Navigate,
+} from "react-router-dom";
+import { useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { LoadingScreen } from "../../../components/layout/LoadingScreen";
 import { AuthContext } from "../../../app/providers/AuthProvider";
@@ -11,11 +17,13 @@ import {
   useSubmitStudentQuiz,
 } from "../api/mutations.js";
 import { useStudentQuiz } from "../api/queries.js";
+import { attemptKeys } from "../../../lib/queryKeys.js";
 import {
   loadProgress,
   saveProgress,
   clearAttempt,
   markAttemptClosed,
+  isAttemptClosed,
   getQuestionTimeRemainingMs,
 } from "../lib/attemptStorage.js";
 
@@ -26,6 +34,7 @@ export function StudentQuizPage() {
   const { quizToken } = useParams();
   const { logout } = useContext(AuthContext);
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
 
   // one read/parse of this attempt's saved progress seeds all three states
   const [initialProgress] = useState(() => loadProgress(quizToken));
@@ -50,13 +59,8 @@ export function StudentQuizPage() {
   const maxAttempts = quiz?.maxAttempts;
   const selectedQuestion = questions?.[selectedQuestionIndex] || null;
 
-  // intercept backward navigation
-  useEffect(() => {
-    window.history.pushState(null, "", window.location.href);
-  }, []);
-
-  // If navigating back
-  // Ask user to stay or submit quiz before navigation
+  // Intercept backward navigation: if navigating back, ask user to stay
+  // or submit quiz before navigation
   useEffect(() => {
     window.history.pushState(null, "", window.location.href);
 
@@ -195,6 +199,9 @@ export function StudentQuizPage() {
         attemptId,
         questionIds: questions.map((question) => question.id),
       });
+      // Drop the cached in-progress payload so a later (re-)entry refetches
+      // the backend state instead of resurrecting this attempt from cache
+      queryClient.removeQueries({ queryKey: attemptKeys.quiz(quizToken) });
     }
   };
 
@@ -273,6 +280,14 @@ export function StudentQuizPage() {
         </div>
       </div>
     );
+  }
+
+  // Browser Back can land here again via the trap entries pushed above
+  // (submit's `replace` cannot remove them). A legitimate entry always
+  // has an open in-progress attempt — submitted or never-started attempts
+  // bounce back to the dashboard instead of rendering the quiz again.
+  if (!attemptId || isAttemptClosed(attemptId)) {
+    return <Navigate to="/student" replace />;
   }
 
   return (
