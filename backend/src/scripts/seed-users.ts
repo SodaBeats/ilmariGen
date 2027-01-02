@@ -12,37 +12,37 @@ const seedUsers = [
   {
     first_name: 'Test',
     last_name: 'Teacher',
-    email: 'teacher@test.com',
+    email: 'examiner1@ilmarigen.com',
     role: 'teacher' as const,
   },
   {
     first_name: 'Test',
     last_name: 'Student 1',
-    email: 'student1@test.com',
+    email: 'student1@ilmarigen.com',
     role: 'student' as const,
   },
   {
     first_name: 'Test',
     last_name: 'Student 2',
-    email: 'student2@test.com',
+    email: 'student2@ilmarigen.com',
     role: 'student' as const,
   },
   {
     first_name: 'Test',
     last_name: 'Student 3',
-    email: 'student3@test.com',
+    email: 'student3@ilmarigen.com',
     role: 'student' as const,
   },
   {
     first_name: 'Test',
     last_name: 'Student 4',
-    email: 'student4@test.com',
+    email: 'student4@ilmarigen.com',
     role: 'student' as const,
   },
   {
     first_name: 'Test',
     last_name: 'Student 5',
-    email: 'student5@test.com',
+    email: 'student5@ilmarigen.com',
     role: 'student' as const,
   },
 ];

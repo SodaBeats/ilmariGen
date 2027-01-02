@@ -1,10 +1,11 @@
-/* Content-level tab strip for the attempt detail view — two fixed tabs
-   (detail / summary), modeled on ClassTabs: active tab gets the accent
+/* Content-level tab strip for the attempt detail view — three fixed tabs
+   (detail / grading / summary), modeled on ClassTabs: active tab gets the accent
    underline, visible at every viewport. Unlike PanelTabs this is not the
    mobile panel switcher (that one is lg:hidden). */
 
 const DETAIL_TABS = [
   { key: "detail", label: "Detailed attempt view" },
+  { key: "grading", label: "Detailed grading view" },
   { key: "summary", label: "Attempt summary" },
 ];
 

@@ -16,6 +16,7 @@ import tokenUsageRoute from './routes/tokenUsage.route.js';
 import quizzesRoute from './routes/teacher-quiz.route.js';
 import quizAccessRoute from './routes/quizAccess.route.js';
 import quizSubmitRoute from './routes/quizSubmit.route.js';
+import studentDashboardRoute from './routes/student-dashboard.route.js';
 import classesRoute from './routes/teacher-classes.route.js';
 import dashboardRoute from './routes/teacher-dashboards.route.js';
 import adminRoute from './routes/admin.route.js';
@@ -56,6 +57,7 @@ app.use('/api/classes', classesRoute); // teacher route: for making/updating/get
 app.use('/api/dashboard', dashboardRoute); // teacher route: for fetching home dashboard data
 app.use('/api/student/quiz-access', quizAccessRoute); //student route: inputting token and adding attempt
 app.use('/api/student/quiz-submit', quizSubmitRoute); //student route: fetch quiz data and submitting quiz attempt
+app.use('/api/student/dashboard', studentDashboardRoute); //student route: dashboard tabs (todo/completed/missed)
 
 //Admin
 app.use('/admin', adminRoute);

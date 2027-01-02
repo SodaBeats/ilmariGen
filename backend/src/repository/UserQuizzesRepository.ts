@@ -5,6 +5,7 @@ import {
   and,
   desc,
   countDistinct,
+  or,
   sql,
   gt,
   asc,
@@ -23,11 +24,14 @@ import {
   classes_db,
   quiz_access_db,
   students_classes_db,
+  users,
 } from '../db/schema.js';
 import { mergeJsonb } from './helper/mergeJsonb.js';
 
 type QuizInputData = InferInsertModel<typeof quizzes_db>;
 type QuizUpdateData = Partial<QuizInputData>;
+
+export type StudentDashboardTab = 'todo' | 'completed' | 'missed';
 
 // Optional filters for GET /api/quizzes (quizzes list sidebar). Every field
 // absent = no filtering, which reproduces the pre-filter behavior exactly.
@@ -152,6 +156,7 @@ export const UserQuizzesRepository = {
       status: quizzes_db.status,
       dueDate: quizzes_db.due_date,
       misc: quizzes_db.misc,
+      gradingDefaults: quizzes_db.grading_defaults,
     });
     return quiz ?? null;
   },
@@ -176,6 +181,7 @@ export const UserQuizzesRepository = {
         questionCount: countDistinct(questions_db.id),
         attemptCount: countDistinct(quiz_attempts_db.user_id),
         misc: quizzes_db.misc,
+        gradingDefaults: quizzes_db.grading_defaults,
         // Aggregate class_id integers into a array of numbers
         classIds: sql<number[]>`
         COALESCE(
@@ -438,6 +444,236 @@ export const UserQuizzesRepository = {
       pageSize,
       totalPages,
     };
+  },
+
+  // Student dashboard: one tab of quizzes visible to the student, paginated.
+  // Scope = published quizzes assigned (restricted) to one of the student's
+  // classes, plus 'anyone' quizzes the student has any attempt row on.
+  // Counted attempts are completed + needs-review only (in-progress/grading
+  // rows are ignored for the tab and the attempt count; they only set
+  // hasInProgressAttempt). Aggregates live in subqueries so joining classes/
+  // questions can't multiply attempt rows, and the tab filter, total count,
+  // sort, and page slice all read the same derived per-quiz rows.
+  async getStudentDashboardQuizzes(
+    studentId: number,
+    tab: StudentDashboardTab,
+    page: number = 1,
+    pageSize: number = 10,
+  ) {
+    const now = new Date();
+
+    const buildPerQuiz = () => {
+      const attemptAgg = db
+        .select({
+          quizId: quiz_attempts_db.quiz_id,
+          attemptsUsed:
+            sql<number>`count(*) FILTER (WHERE ${quiz_attempts_db.status} IN ('completed', 'needs-review'))::int`.as(
+              'attemptsUsed',
+            ),
+          lastAttemptAt:
+            sql<Date>`max(${quiz_attempts_db.created_at}) FILTER (WHERE ${quiz_attempts_db.status} IN ('completed', 'needs-review'))`.as(
+              'lastAttemptAt',
+            ),
+          hasInProgressAttempt:
+            sql<boolean>`coalesce(bool_or(${quiz_attempts_db.status} IN ('in-progress', 'grading')), false)`.as(
+              'hasInProgressAttempt',
+            ),
+        })
+        .from(quiz_attempts_db)
+        .where(eq(quiz_attempts_db.user_id, studentId))
+        .groupBy(quiz_attempts_db.quiz_id)
+        .as('student_attempt_agg');
+
+      // Highest-scoring completed attempt per quiz (its own score/raw/max,
+      // not independent MAXes). Latest created_at breaks score ties.
+      const rankedBest = db
+        .select({
+          quizId: quiz_attempts_db.quiz_id,
+          score: quiz_attempts_db.score,
+          rawScore: quiz_attempts_db.raw_score,
+          maxPossibleScore: quiz_attempts_db.max_possible_score,
+          rank: sql<number>`row_number() OVER (PARTITION BY ${quiz_attempts_db.quiz_id} ORDER BY ${quiz_attempts_db.score} DESC, ${quiz_attempts_db.created_at} DESC)::int`.as(
+            'rank',
+          ),
+        })
+        .from(quiz_attempts_db)
+        .where(
+          and(
+            eq(quiz_attempts_db.user_id, studentId),
+            eq(quiz_attempts_db.status, 'completed'),
+          ),
+        )
+        .as('student_best_attempt_ranked');
+      const bestAttempt = db
+        .select({
+          quizId: rankedBest.quizId,
+          score: rankedBest.score,
+          rawScore: rankedBest.rawScore,
+          maxPossibleScore: rankedBest.maxPossibleScore,
+        })
+        .from(rankedBest)
+        .where(eq(rankedBest.rank, 1))
+        .as('student_best_attempt');
+
+      const questionCounts = db
+        .select({
+          quizId: questions_db.quiz_id,
+          questionCount:
+            sql<number>`count(${questions_db.id})::int`.as('questionCount'),
+        })
+        .from(questions_db)
+        .groupBy(questions_db.quiz_id)
+        .as('student_question_counts');
+
+      // First matching class = lowest class id among the student's enrolled
+      // classes this quiz is assigned to (array_agg ordered by class id).
+      const firstClass = db
+        .select({
+          quizId: quiz_access_db.quiz_id,
+          className:
+            sql<string>`(array_agg(${classes_db.class_name} ORDER BY ${classes_db.id}))[1]`.as(
+              'className',
+            ),
+          subject:
+            sql<string>`(array_agg(${classes_db.class_subject} ORDER BY ${classes_db.id}))[1]`.as(
+              'subject',
+            ),
+        })
+        .from(quiz_access_db)
+        .innerJoin(
+          students_classes_db,
+          and(
+            eq(students_classes_db.class_id, quiz_access_db.class_id),
+            eq(students_classes_db.student_id, studentId),
+          ),
+        )
+        .innerJoin(classes_db, eq(classes_db.id, quiz_access_db.class_id))
+        .groupBy(quiz_access_db.quiz_id)
+        .as('student_first_class');
+
+      const assignedToStudent = exists(
+        db
+          .select({ one: sql`1` })
+          .from(quiz_access_db)
+          .innerJoin(
+            students_classes_db,
+            and(
+              eq(students_classes_db.class_id, quiz_access_db.class_id),
+              eq(students_classes_db.student_id, studentId),
+            ),
+          )
+          .where(eq(quiz_access_db.quiz_id, quizzes_db.id)),
+      );
+
+      return db
+        .select({
+          id: quizzes_db.id,
+          quizTitle: quizzes_db.quiz_title,
+          shareToken: quizzes_db.share_token,
+          className: firstClass.className,
+          subject: firstClass.subject,
+          teacherName:
+            sql<string>`${users.first_name} || ' ' || ${users.last_name}`.as(
+              'teacherName',
+            ),
+          dueDate: quizzes_db.due_date,
+          questionCount:
+            sql<number>`coalesce(${questionCounts.questionCount}, 0)`.as(
+              'questionCount',
+            ),
+          attemptsUsed:
+            sql<number>`coalesce(${attemptAgg.attemptsUsed}, 0)`.as(
+              'attemptsUsed',
+            ),
+          maxAttempts: quizzes_db.max_attempts,
+          lastAttemptAt: attemptAgg.lastAttemptAt,
+          hasInProgressAttempt:
+            sql<boolean>`coalesce(${attemptAgg.hasInProgressAttempt}, false)`.as(
+              'hasInProgressAttempt',
+            ),
+          score: bestAttempt.score,
+          rawScore: bestAttempt.rawScore,
+          maxPossibleScore: bestAttempt.maxPossibleScore,
+        })
+        .from(quizzes_db)
+        .innerJoin(users, eq(users.id, quizzes_db.user_id))
+        .leftJoin(firstClass, eq(firstClass.quizId, quizzes_db.id))
+        .leftJoin(questionCounts, eq(questionCounts.quizId, quizzes_db.id))
+        .leftJoin(attemptAgg, eq(attemptAgg.quizId, quizzes_db.id))
+        .leftJoin(bestAttempt, eq(bestAttempt.quizId, quizzes_db.id))
+        .where(
+          and(
+            eq(quizzes_db.status, 'published'),
+            // EXISTS for restricted (mirrors buildQuizListWhere): the
+            // firstClass left join must not decide scope, and 'anyone'
+            // quizzes have no access rows even if a stray one exists. An
+            // 'anyone' quiz is in scope with ANY attempt row by this student
+            // (attemptAgg is grouped per student over all statuses, so a
+            // non-null quizId means at least one row exists — including
+            // in-progress-only, which lands in To do with Start disabled).
+            or(
+              and(
+                eq(quizzes_db.accessibility, 'restricted'),
+                assignedToStudent,
+              ),
+              and(
+                eq(quizzes_db.accessibility, 'anyone'),
+                sql`${attemptAgg.quizId} IS NOT NULL`,
+              ),
+            ),
+          ),
+        )
+        .as('student_dashboard_quizzes');
+    };
+
+    const tabFilterFor = (pq: ReturnType<typeof buildPerQuiz>) =>
+      tab === 'todo'
+        ? and(eq(pq.attemptsUsed, 0), gt(pq.dueDate, now))
+        : tab === 'missed'
+          ? and(eq(pq.attemptsUsed, 0), lte(pq.dueDate, now))
+          : gt(pq.attemptsUsed, 0);
+
+    const orderFor = (pq: ReturnType<typeof buildPerQuiz>) =>
+      tab === 'todo'
+        ? [asc(pq.dueDate), asc(pq.id)]
+        : tab === 'missed'
+          ? [desc(pq.dueDate), desc(pq.id)]
+          : [desc(pq.lastAttemptAt), desc(pq.id)];
+
+    const perQuizForCount = buildPerQuiz();
+    const [{ total } = { total: 0 }] = await db
+      .select({ total: sql<number>`count(*)::int`.as('total') })
+      .from(perQuizForCount)
+      .where(tabFilterFor(perQuizForCount));
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const currentPage = Math.min(Math.max(page, 1), totalPages);
+
+    const perQuiz = buildPerQuiz();
+    const items = await db
+      .select({
+        id: perQuiz.id,
+        quizTitle: perQuiz.quizTitle,
+        shareToken: perQuiz.shareToken,
+        className: perQuiz.className,
+        subject: perQuiz.subject,
+        teacherName: perQuiz.teacherName,
+        dueDate: perQuiz.dueDate,
+        questionCount: perQuiz.questionCount,
+        attemptsUsed: perQuiz.attemptsUsed,
+        maxAttempts: perQuiz.maxAttempts,
+        lastAttemptAt: perQuiz.lastAttemptAt,
+        hasInProgressAttempt: perQuiz.hasInProgressAttempt,
+        score: perQuiz.score,
+        rawScore: perQuiz.rawScore,
+        maxPossibleScore: perQuiz.maxPossibleScore,
+      })
+      .from(perQuiz)
+      .where(tabFilterFor(perQuiz))
+      .orderBy(...orderFor(perQuiz))
+      .limit(pageSize)
+      .offset((currentPage - 1) * pageSize);
+
+    return { items, total, page: currentPage, pageSize, totalPages };
   },
 
   async getExpiringExams(

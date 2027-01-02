@@ -1,79 +1,108 @@
-import { parseReasoningScores } from '../../services/getReasoningScoreObject.service.js';
-import type { ScoreableQuestion } from '../../services/getReasoningScoreObject.service.js';
-describe('parseReasoningScores', () => {
-  const questions: ScoreableQuestion[] = [
-    {
-      id: 11,
-      correctAnswer: 'foo',
-      questionType: 'short-answer',
-      questionText: 'Q1',
-    },
-    {
-      id: 12,
-      correctAnswer: 'bar',
-      questionType: 'short-answer',
-      questionText: 'Q2',
-    },
-  ];
+// Tests for the per-type grading config in gradeReasoning.ts:
+// getGradingConfigForType (short-answer model routing +
+// per-type prompt appendices). The former score-band grading
+// (parseReasoningScores / getReasoningScoreObject /
+// buildGradingSystemPrompt) was removed in rubric-grading part 2
+// Phase 2; its successor coverage lives in gradeRubric.unit.test.ts.
 
-  it('accepts valid grading entries with scores and remarks', () => {
-    const rawParsed = [
-      {
-        questionId: '11',
-        score: 8,
-        remarks: 'Good structure but add one more detail.',
-      },
-      {
-        questionId: '12',
-        score: 6,
-        remarks: 'You are close; mention the core concept clearly.',
-      },
-    ];
+import { getGradingConfigForType } from '../../services/gradeReasoning.js';
 
-    expect(parseReasoningScores(rawParsed, questions)).toEqual({
-      scores: { '11': 8, '12': 6 },
-      remarks: {
-        '11': 'Good structure but add one more detail.',
-        '12': 'You are close; mention the core concept clearly.',
-      },
-    });
+describe('getGradingConfigForType', () => {
+  const ENV_KEYS = ['AI_MODEL', 'AI_BACKUP_MODEL'] as const;
+  let savedEnv: Record<string, string | undefined>;
+
+  beforeEach(() => {
+    savedEnv = {};
+    for (const key of ENV_KEYS) {
+      savedEnv[key] = process.env[key];
+      delete process.env[key];
+    }
   });
 
-  it('rejects missing question IDs', () => {
-    const rawParsed = [{ questionId: '11', score: 8, remarks: 'Good answer.' }];
-    expect(() => parseReasoningScores(rawParsed, questions)).toThrow(
-      /invalid (or duplicate )?question IDs/i,
+  afterEach(() => {
+    for (const key of ENV_KEYS) {
+      const value = savedEnv[key];
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
+  });
+
+  it('routes short-answer to AI_BACKUP_MODEL when set', () => {
+    process.env.AI_BACKUP_MODEL = 'backup-model';
+    process.env.AI_MODEL = 'primary-model';
+
+    const config = getGradingConfigForType('short-answer');
+    expect(config.model).toBe('backup-model');
+    expect(config.instructions).toContain('## short-answer');
+  });
+
+  it('falls back to AI_MODEL when AI_BACKUP_MODEL is unset', () => {
+    process.env.AI_MODEL = 'primary-model';
+
+    expect(getGradingConfigForType('short-answer').model).toBe(
+      'primary-model',
     );
   });
 
-  it('rejects extra question IDs', () => {
-    const rawParsed = [
-      { questionId: '11', score: 8, remarks: 'Good answer.' },
-      { questionId: '12', score: 6, remarks: 'Needs more detail.' },
-      { questionId: '13', score: 7, remarks: 'Unexpected question.' },
-    ];
-    expect(() => parseReasoningScores(rawParsed, questions)).toThrow(
-      /invalid (or duplicate )?question IDs/i,
+  it('falls back to AI_MODEL when AI_BACKUP_MODEL is empty or whitespace', () => {
+    process.env.AI_MODEL = 'primary-model';
+
+    process.env.AI_BACKUP_MODEL = '';
+    expect(getGradingConfigForType('short-answer').model).toBe(
+      'primary-model',
+    );
+
+    process.env.AI_BACKUP_MODEL = '   ';
+    expect(getGradingConfigForType('short-answer').model).toBe(
+      'primary-model',
     );
   });
 
-  it('rejects non-integer scores', () => {
-    const rawParsed = [
-      { questionId: '11', score: 9.5, remarks: 'Almost there.' },
-      { questionId: '12', score: 7, remarks: 'Needs improvement.' },
-    ];
-    expect(() => parseReasoningScores(rawParsed, questions)).toThrow(
-      /unexpected format/i,
-    );
+  it('resolves to undefined when both backup and AI_MODEL are unset', () => {
+    const config = getGradingConfigForType('short-answer');
+    expect(config.model).toBeUndefined();
+    expect(config.instructions).toContain('## short-answer');
   });
 
-  it('rejects missing remarks', () => {
-    const rawParsed = [
-      { questionId: '11', score: 8 },
-      { questionId: '12', score: 6, remarks: 'Needs improvement.' },
-    ];
-    expect(() => parseReasoningScores(rawParsed, questions)).toThrow(
-      /unexpected format/i,
-    );
+  it('keeps the default model for every other type regardless of backup', () => {
+    process.env.AI_BACKUP_MODEL = 'backup-model';
+    process.env.AI_MODEL = 'primary-model';
+
+    for (const type of [
+      'general-open-ended-objective',
+      'code-explain-open-ended-objective',
+      'code-output-predict-open-ended-objective',
+    ]) {
+      const config = getGradingConfigForType(type);
+      expect(config.model).toBeUndefined();
+      expect(config.instructions).toContain(`## ${type}`);
+    }
+  });
+
+  it('returns a distinct non-empty block per reasoning type', () => {
+    const blocks = [
+      'short-answer',
+      'general-open-ended-objective',
+      'code-explain-open-ended-objective',
+      'code-output-predict-open-ended-objective',
+    ].map((type) => getGradingConfigForType(type).instructions);
+
+    for (const block of blocks) {
+      expect(block).toBeTruthy();
+    }
+    expect(new Set(blocks).size).toBe(blocks.length);
+  });
+
+  it('returns no instructions for non-reasoning or unknown types', () => {
+    for (const type of ['multiple-choice', 'true-false', 'bogus-type']) {
+      expect(getGradingConfigForType(type)).toEqual({
+        model: undefined,
+        instructions: '',
+      });
+    }
   });
 });
+

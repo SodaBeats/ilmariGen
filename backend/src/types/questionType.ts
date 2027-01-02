@@ -1,3 +1,5 @@
+import type { RubricCriterion } from './gradingType.js';
+
 export type Question = {
   id: number;
   quizId: number;
@@ -9,6 +11,8 @@ export type Question = {
   optionB?: string | null;
   optionC?: string | null;
   optionD?: string | null;
+  maxPoints?: number;
+  rubric?: RubricCriterion[] | null;
 };
 
 export type QuestionType =

@@ -1,4 +1,5 @@
-//STILL NEED TO WORK ON CASES WHERE CORRECT ANSWER IS NULL
+// Exact-match scoring win: MC/TF (and legacy rubric-less questions routed
+// here) award their stored max_points on an exact string match.
 // Types -----------------------------------------------------------------------
 import { type QuestionType } from '../types/questionType.js';
 export interface Question {
@@ -11,12 +12,26 @@ export interface Question {
   optionB: string | null;
   optionC: string | null;
   optionD: string | null;
+  maxPoints?: number | null;
 }
 
 type ScoreableQuestion = Pick<
   Question,
-  'id' | 'correctAnswer' | 'questionType' | 'questionText'
+  'id' | 'correctAnswer' | 'questionType' | 'questionText' | 'maxPoints'
 >;
+
+/** Per-question exact-match outcome: full max_points when correct, else 0. */
+export const scoreExactAnswer = (
+  question: Pick<ScoreableQuestion, 'correctAnswer' | 'maxPoints'>,
+  userAnswer: string | null | undefined,
+): { isCorrect: boolean; points: number } => {
+  const isCorrect =
+    question.correctAnswer !== null && userAnswer === question.correctAnswer;
+  return {
+    isCorrect,
+    points: isCorrect ? (question.maxPoints ?? 1) : 0,
+  };
+};
 
 // main function --------------------------------------------------------------
 export const getScore = (
@@ -28,25 +43,13 @@ export const getScore = (
   }
 
   try {
-    const rawScore = questions.reduce((totalScore, q) => {
+    return questions.reduce((totalScore, q) => {
       if (q.correctAnswer === null) {
         return totalScore;
       }
 
-      const userAnswer = answers[q.id.toString()];
-
-      //if answer is correct: add +1 to accumulator and return it
-      if (userAnswer === q.correctAnswer) {
-        return totalScore + 1;
-      }
-
-      // if answer is not correct: score stays the same and return it
-      return totalScore;
+      return totalScore + scoreExactAnswer(q, answers[q.id.toString()]).points;
     }, 0);
-
-    //const percentile = (rawScore / questions.length) * 100;
-
-    return rawScore;
   } catch (err: any) {
     console.error(err);
     throw new Error(`Failed to grade answers: ${err.message}`);

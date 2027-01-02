@@ -13,6 +13,7 @@ const ENV_KEYS = [
   'AI_API_KEY',
   'AI_BASE_URL',
   'AI_MODEL',
+  'AI_BACKUP_MODEL',
   'AI_TIMEOUT_MS',
 ] as const;
 
@@ -126,6 +127,26 @@ describe('chatCompletion request shape', () => {
     expect(requestBody(0).model).toBe('gpt-4o-mini');
   });
 
+  it('per-call model override wins over AI_MODEL', async () => {
+    setValidEnv();
+    process.env.AI_MODEL = 'primary-model';
+    fetchMock.mockResolvedValue(okJson(OK_COMPLETION));
+
+    await chatCompletion({ messages: MESSAGES, model: 'backup-model' });
+
+    expect(requestBody(0).model).toBe('backup-model');
+  });
+
+  it('empty-string model falls back to AI_MODEL', async () => {
+    setValidEnv();
+    process.env.AI_MODEL = 'primary-model';
+    fetchMock.mockResolvedValue(okJson(OK_COMPLETION));
+
+    await chatCompletion({ messages: MESSAGES, model: '' });
+
+    expect(requestBody(0).model).toBe('primary-model');
+  });
+
   it('omits optional params when absent and passes them through when given', async () => {
     setValidEnv();
     fetchMock.mockResolvedValue(okJson(OK_COMPLETION));
@@ -133,6 +154,7 @@ describe('chatCompletion request shape', () => {
     await chatCompletion({ messages: MESSAGES });
     expect('response_format' in requestBody(0)).toBe(false);
     expect('reasoning_effort' in requestBody(0)).toBe(false);
+    expect('temperature' in requestBody(0)).toBe(false);
 
     await chatCompletion({
       messages: MESSAGES,
@@ -141,6 +163,13 @@ describe('chatCompletion request shape', () => {
     });
     expect(requestBody(1).response_format).toEqual({ type: 'json_object' });
     expect(requestBody(1).reasoning_effort).toBe('medium');
+    expect('temperature' in requestBody(1)).toBe(false);
+
+    // temperature passes through whenever provided — including 0.
+    await chatCompletion({ messages: MESSAGES, temperature: 1 });
+    expect(requestBody(2).temperature).toBe(1);
+    await chatCompletion({ messages: MESSAGES, temperature: 0 });
+    expect(requestBody(3).temperature).toBe(0);
   });
 
   it('passes a json_schema response_format through unchanged', async () => {

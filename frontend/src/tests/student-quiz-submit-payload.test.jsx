@@ -4,7 +4,7 @@
 // service extraction / useMutation conversion can't silently change the
 // request body the backend receives.
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, waitFor, fireEvent } from "@testing-library/react";
+import { render, renderHook, act, screen, waitFor, fireEvent } from "@testing-library/react";
 import { MemoryRouter, Routes, Route, useLocation, useParams } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
@@ -12,6 +12,8 @@ import { StudentQuizPage } from "../features/student-quiz/pages/StudentQuizPage"
 import { AuthContext } from "../app/providers/AuthProvider";
 import { ThemeProvider } from "../app/providers/ThemeProvider";
 import { studentQuizApi } from "../features/student-quiz/api/studentQuiz.api";
+import { useSubmitStudentQuiz } from "../features/student-quiz/api/mutations.js";
+import { studentDashboardKeys } from "../lib/queryKeys.js";
 import {
   progressKey,
   timerKey,
@@ -278,6 +280,64 @@ describe("StudentQuizPage summary redirect (show_student_summary)", () => {
     await waitFor(() =>
       expect(studentQuizApi.submit).toHaveBeenCalledTimes(1),
     );
+  });
+});
+
+describe("useSubmitStudentQuiz dashboard invalidation", () => {
+  const dashboardQuery = (tab) => studentDashboardKeys.list({ tab, page: 1 });
+
+  function setup() {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    for (const tab of ["todo", "completed"]) {
+      queryClient.setQueryData(dashboardQuery(tab), {
+        items: [],
+        total: 0,
+        page: 1,
+        totalPages: 1,
+      });
+    }
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+    const wrapper = ({ children }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+    const { result } = renderHook(() => useSubmitStudentQuiz(), { wrapper });
+    return { queryClient, invalidateSpy, result };
+  }
+
+  it("invalidates the student dashboard queries on submit success", async () => {
+    const { queryClient, invalidateSpy, result } = setup();
+
+    await act(async () => {
+      await result.current.mutateAsync({});
+    });
+
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: studentDashboardKeys.all,
+    });
+    expect(
+      queryClient.getQueryState(dashboardQuery("todo"))?.isInvalidated,
+    ).toBe(true);
+    expect(
+      queryClient.getQueryState(dashboardQuery("completed"))?.isInvalidated,
+    ).toBe(true);
+  });
+
+  it("still invalidates when submit fails (flagged needs-review server-side)", async () => {
+    studentQuizApi.submit.mockRejectedValueOnce(new Error("flagged"));
+    const { queryClient, invalidateSpy, result } = setup();
+
+    await act(async () => {
+      await expect(result.current.mutateAsync({})).rejects.toThrow("flagged");
+    });
+
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: studentDashboardKeys.all,
+    });
+    expect(
+      queryClient.getQueryState(dashboardQuery("todo"))?.isInvalidated,
+    ).toBe(true);
   });
 });
 

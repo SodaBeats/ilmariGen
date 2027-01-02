@@ -22,6 +22,9 @@ import {
 } from '../services/tokenBudget.service.js';
 import { TokenUsageRepo } from '../repository/TokenUsageRepo.js';
 import { schemaProvider } from '../utils/schemaProvider.util.js';
+import { resolveGradingForType } from '../utils/gradingDefaults.util.js';
+import type { GradingDefaults } from '../types/gradingType.js';
+import { isReasoningQuestionType } from '../types/questionType.js';
 
 interface finalMcq {
   question_text: string;
@@ -84,6 +87,10 @@ router.post(
         option_c: req.body.optionC,
         option_d: req.body.optionD,
         time_limit: req.body.timeLimit,
+        max_points: req.body.maxPoints,
+        rubric: isReasoningQuestionType(req.body.questionType)
+          ? req.body.rubric
+          : null,
       };
 
       const insertedQuestion =
@@ -310,6 +317,15 @@ router.post('/generate', userBasedRateLimiter(5, 1), async (req, res, next) => {
       shuffled = shuffle(multipleChoiceQuestions as mcq[]);
     }
 
+    // Grading values are server-resolved from the quiz's grading_defaults
+    // (app defaults when null) and written after the spread below, so the AI
+    // can never generate or change them. The AI schemas/prompts above carry
+    // no grading fields.
+    const gradingForType = resolveGradingForType(
+      owner.grading_defaults as GradingDefaults | null,
+      questionType,
+    );
+
     const questionsArrayToInsert = (
       questionType === 'multiple-choice'
         ? shuffled
@@ -320,6 +336,11 @@ router.post('/generate', userBasedRateLimiter(5, 1), async (req, res, next) => {
         question_type: questionType,
         time_limit: timeLimit,
         quiz_id: quizId,
+        max_points: gradingForType.max_points,
+        rubric:
+          gradingForType.rubric === null
+            ? null
+            : gradingForType.rubric.map((criterion) => ({ ...criterion })),
       };
     });
     const insertedQuestions = await QuestionsRepository.insertQuestionsToDb(
@@ -427,6 +448,8 @@ router.patch(
         option_b: optionB,
         option_c: optionC,
         option_d: optionD,
+        max_points: req.body.maxPoints,
+        rubric: isReasoningQuestionType(questionType) ? req.body.rubric : null,
       };
 
       const updatedQuestion = await QuestionsRepository.updateQuestion(

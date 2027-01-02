@@ -1,5 +1,5 @@
 // src/features/classes/components/AddStudentModal.jsx
-import { useState, useEffect } from "react";
+import { useEffect, useState } from "react";
 import toast from "react-hot-toast";
 import { Modal } from "../../../components/ui/Modal";
 import { Spinner } from "../../../components/ui/Spinner";
@@ -12,61 +12,71 @@ export function AddStudentModal({
   isSubmitting,
   setIsSubmitting,
 }) {
-  const [form, setForm] = useState({
-    email: "",
-  });
-  const [debouncedEmail, setDebouncedEmail] = useState("");
+  const [searchText, setSearchText] = useState("");
+  const [selectedStudent, setSelectedStudent] = useState(null);
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [dropdownOpen, setDropdownOpen] = useState(false);
 
-  const handleChange = (e) => {
-    setForm((prev) => ({ ...prev, [e.target.name]: e.target.value }));
-  };
-
-  // email verification for adding student to class (debounced query)
   useEffect(() => {
     const timer = setTimeout(() => {
-      setDebouncedEmail(form.email.trim());
-    }, 1000);
+      setDebouncedSearch(searchText.trim());
+    }, 500);
 
     return () => clearTimeout(timer);
-  }, [form.email]);
+  }, [searchText]);
 
+  const searchReady = searchText.trim().length >= 2;
+  const searchIsStale = searchText.trim() !== debouncedSearch;
   const {
-    data: studentLookup,
-    isFetching: isCheckingEmail,
-    error: emailLookupError,
-  } = useStudentLookup(selectedClass?.id, debouncedEmail);
+    data: students = [],
+    isFetching,
+    error: searchError,
+  } = useStudentLookup(selectedClass?.id, debouncedSearch, {
+    enabled: searchReady,
+  });
 
-  const emailIsStale = form.email.trim() !== debouncedEmail;
-  const emailValid = !emailIsStale && Boolean(studentLookup);
-  const emailCheckError =
-    !emailIsStale && emailLookupError ? emailLookupError.message : "";
-  const isEmailCheckPending = isCheckingEmail || (form.email && emailIsStale);
+  const searchPending =
+    isFetching || (searchReady && searchIsStale) || (searchReady && !debouncedSearch);
+
+  const handleSearchChange = (event) => {
+    setSearchText(event.target.value);
+    setSelectedStudent(null);
+    setDropdownOpen(true);
+  };
+
+  const handleSelect = (student) => {
+    if (student.alreadyInClass) return;
+    setSelectedStudent(student);
+    setSearchText(student.name);
+    setDropdownOpen(false);
+  };
 
   const handleSubmit = async () => {
-    if (!form.email) {
-      toast.error("Please enter an email");
+    if (!selectedStudent) {
+      toast.error("Please select a student");
       return;
     }
-    if (isEmailCheckPending) {
-      toast.error("Waiting for email validation");
+    if (selectedStudent.alreadyInClass) {
+      toast.error("Student is already in this class");
       return;
     }
-    if (emailCheckError || !emailValid) {
-      toast.error("Please fix the email before submitting");
-      return;
-    }
+
     try {
       setIsSubmitting(true);
-      await onSubmit(form);
+      await onSubmit({ email: selectedStudent.email });
       setIsSubmitting(false);
       onClose();
-      setForm({ email: "" });
+      setSearchText("");
+      setSelectedStudent(null);
       toast.success("Student added!");
     } catch (error) {
       console.error(`Student addition error: ${error}`);
       setIsSubmitting(false);
     }
   };
+
+  const showResults =
+    dropdownOpen && searchReady && !searchIsStale && Boolean(debouncedSearch);
 
   return (
     <Modal
@@ -85,7 +95,6 @@ export function AddStudentModal({
         )
       }
     >
-      {/* Header */}
       <div className="flex items-center justify-between px-5 py-4 bg-darkslate rounded-t-lg border-b border-muted/30">
         <h2 className="text-sm font-display font-semibold text-inkondark truncate pr-2">
           Add student to {selectedClass?.name}
@@ -98,36 +107,80 @@ export function AddStudentModal({
         </button>
       </div>
 
-      {/* Body */}
       <div className="px-5 py-4 flex flex-col gap-4">
         <div className="flex flex-col gap-1.5">
           <label className="text-xs font-medium text-inkondark">
-            Student email
+            Student name or email
           </label>
-          <input
-            name="email"
-            type="email"
-            value={form.email}
-            onChange={handleChange}
-            disabled={isSubmitting}
-            placeholder="e.g. student@example.com"
-            className="input-well px-3 py-2 text-inkondark transition-all"
-          />
-          <div className="min-h-[1.25rem] text-xs">
-            {isEmailCheckPending && (
-              <span className="text-accent">Checking email...</span>
-            )}
-            {!isEmailCheckPending && emailCheckError && (
-              <span className="text-red-600">{emailCheckError}</span>
-            )}
-            {!isEmailCheckPending && emailValid && (
-              <span className="text-green-600">User exists</span>
+          <div className="relative">
+            <input
+              type="search"
+              value={searchText}
+              onChange={handleSearchChange}
+              onFocus={() => setDropdownOpen(Boolean(searchReady))}
+              disabled={isSubmitting}
+              placeholder="Search students..."
+              autoComplete="off"
+              className="input-well w-full px-3 py-2 text-inkondark transition-all"
+            />
+
+            {showResults && (
+              <div className="absolute z-20 mt-1 w-full max-h-64 overflow-y-auto rounded-md border border-muted/30 bg-surface shadow-lg">
+                {searchPending ? (
+                  <div className="px-3 py-3 text-xs text-muted">Searching...</div>
+                ) : searchError ? (
+                  <div className="px-3 py-3 text-xs text-red-600">
+                    Unable to search students
+                  </div>
+                ) : students.length === 0 ? (
+                  <div className="px-3 py-3 text-xs text-muted">No students found</div>
+                ) : (
+                  students.map((student) => (
+                    <button
+                      type="button"
+                      key={student.id}
+                      onClick={() => handleSelect(student)}
+                      disabled={student.alreadyInClass}
+                      className="w-full flex items-center gap-3 px-3 py-2 text-left hover:bg-darkslate disabled:opacity-60 disabled:cursor-not-allowed"
+                    >
+                      <span className="w-9 h-9 rounded-full bg-white flex items-center justify-center text-ccdiblue flex-shrink-0">
+                        <svg
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.8"
+                          className="w-5 h-5"
+                          aria-hidden="true"
+                        >
+                          <path d="M20 21a8 8 0 0 0-16 0" />
+                          <circle cx="12" cy="7" r="4" />
+                        </svg>
+                      </span>
+                      <span className="min-w-0">
+                        <span className="block text-sm font-medium text-inkondark truncate">
+                          {student.name}
+                        </span>
+                        <span className="block text-xs text-muted truncate">
+                          {student.email}
+                        </span>
+                        {student.alreadyInClass && (
+                          <span className="block text-xs text-red-500">
+                            Already in class
+                          </span>
+                        )}
+                      </span>
+                    </button>
+                  ))
+                )}
+              </div>
             )}
           </div>
+          {searchText.trim().length === 1 && (
+            <div className="text-xs text-muted">Enter at least 2 characters</div>
+          )}
         </div>
       </div>
 
-      {/* Footer */}
       <div className="flex justify-end gap-2 px-5 py-4">
         <button
           onClick={onClose}
@@ -139,12 +192,7 @@ export function AddStudentModal({
         <button
           onClick={handleSubmit}
           className="btn-primary py-2 text-sm transition-all disabled:opacity-60 disabled:cursor-not-allowed hover:bg-green-600 hover:-translate-y-0.5 active:translate-y-0.5"
-          disabled={
-            isSubmitting ||
-            isEmailCheckPending ||
-            !!emailCheckError ||
-            !emailValid
-          }
+          disabled={isSubmitting || !selectedStudent}
         >
           Add student
         </button>

@@ -34,6 +34,6 @@ dist-ssr
 
 # misc
 implementation-steps.md
-grading-flow.md
 visit-flow.md
 login-ratelimit.md
+PR-drafts.md

@@ -1,5 +1,14 @@
 import type { Request, Response, NextFunction } from 'express';
 import { body, validationResult } from 'express-validator';
+import { validateGradingDefaults } from '../utils/gradingDefaults.util.js';
+
+const gradingDefaultsError = (value: unknown): true => {
+  const error = validateGradingDefaults(value);
+  if (error) {
+    throw new Error(error);
+  }
+  return true;
+};
 //TO DO: .escape() is filtering apostrophes, which is kinda useful so fix that
 
 export const quizInputValidator = [
@@ -46,6 +55,11 @@ export const quizInputValidator = [
     .toLowerCase()
     .isIn(['draft', 'published'])
     .withMessage('Status must be Draft or Published'),
+  // Required on create: a complete object for all 6 question types.
+  body('gradingDefaults')
+    .exists()
+    .withMessage('Grading defaults are required')
+    .custom(gradingDefaultsError),
   (req: Request, res: Response, next: NextFunction) => {
     const errors = validationResult(req);
 
@@ -109,6 +123,9 @@ export const quizPatchInputValidator = [
     .optional()
     .trim()
     .blacklist('<>{}\\[\\]'),
+  // Optional on PATCH (absent = stored value unchanged); when present it must
+  // be a complete valid object.
+  body('gradingDefaults').optional().custom(gradingDefaultsError),
   (req: Request, res: Response, next: NextFunction) => {
     const errors = validationResult(req);
     if (!errors.isEmpty()) {

@@ -70,14 +70,14 @@ export const getSummaryRemarks = async ({
 
   const systemMessage = `
     # PERSONA
-    - You are an instructional coach writing a brief performance summary of an examination attempt.
+    - You are an instructional consultant writing a brief performance summary of an examination attempt.
 
     # INSTRUCTIONS
     1. Analyze the raw JSON data inside the <attempt> tags; each item lists a question, the student's answer, the correct answer, the result, and any instructor remark.
     2. Group related questions into broad topics or skill areas based on the text.
-    3. Identify strengths: topics answered correctly or with strong reasoning (short-answer / open-ended) performance.
-    4. Identify gaps: topics answered incorrectly or carrying a negative instructor remark.
-    5. Recommend 2-3 specific follow-ups that could be done or studied to improve.
+    3. Identify the student's strengths by highlighting topics answered correctly and areas where they demonstrated strong reasoning.
+    4. Identify knowledge gaps, focusing on topics answered incorrectly or flagged by negative instructor remarks. If the student consistently demonstrates strong performance throughout the attempt, report only significant gaps that warrant attention.
+    5. Recommend 2-3 specific follow-up activities or topics to study that could help improve the student's understanding. If the student consistently demonstrates strong performance throughout the attempt, recommend progressing to more advanced topics or the next difficulty level instead.
 
     # OUTPUT FORMAT
     - Plain text only. Do not use markdown: no "#" headings, no "*" or "-" bullets, no bold, no numbered markdown lists, no tables.

@@ -110,6 +110,15 @@ router.post(
       const student = await UserRepository.selectUserByEmail(req.body.email);
       if (!student)
         return res.status(404).json({ message: "Student doesn't exist" });
+      if (student.role !== 'student' || student.suspendedAt)
+        return res.status(400).json({ message: 'Unavailable student' });
+
+      const inClass = await ClassStudentsRepository.checkIfUserInClass(
+        student.id,
+        classId,
+      );
+      if (inClass)
+        return res.status(409).json({ message: 'User already in class' });
 
       // insert to class and student junction table
       const inserted = await ClassStudentsRepository.addStudentToClass(
@@ -159,31 +168,33 @@ router.get(
       return res
         .status(400)
         .json({ success: false, message: 'Invalid class ID' });
-    const email = req.query.email;
-    if (!email || typeof email !== 'string')
-      return res.status(400).json({ success: false, message: 'Invalid email' });
+    const search =
+      typeof req.query.search === 'string' ? req.query.search.trim() : '';
+    if (search.length < 2)
+      return res
+        .status(400)
+        .json({ success: false, message: 'Search requires at least 2 characters' });
 
     try {
-      const student = await UserRepository.selectUserByEmail(email);
-      if (!student)
-        return res
-          .status(404)
-          .json({ success: false, message: 'This user does not exist' });
-      if (student.role === 'teacher' || student.role === 'admin')
-        return res
-          .status(400)
-          .json({ success: false, message: 'Unavaliable email' });
-
-      const inClass = await ClassStudentsRepository.checkIfUserInClass(
-        student.id,
+      const isOwner = await ClassesRepository.getClassByClassId(
+        req.user.id,
         classId,
       );
-      if (inClass)
-        return res
-          .status(400)
-          .json({ success: false, message: 'User is already in class' });
+      if (!isOwner)
+        return res.status(404).json({ message: 'Class does not exist' });
 
-      return res.status(200).json({ success: true });
+      const students = await UserRepository.searchStudents(search, classId, 10);
+      return res.status(200).json({
+        success: true,
+        students: students.map((student) => ({
+          id: student.id,
+          firstName: student.firstName,
+          lastName: student.lastName,
+          name: `${student.firstName} ${student.lastName}`,
+          email: student.email,
+          alreadyInClass: Boolean(student.alreadyInClass),
+        })),
+      });
     } catch (error) {
       return next(error);
     }

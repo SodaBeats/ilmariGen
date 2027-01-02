@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, within, fireEvent } from "@testing-library/react";
+import { render, screen, within, fireEvent, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AuthContext } from "../app/providers/AuthProvider";
@@ -13,6 +13,12 @@ import {
   MOCK_STUDENTS,
 } from "../features/exam-attempts/lib/mockData.js";
 import { mapAnswerRows } from "../features/exam-attempts/lib/attemptQuestions.js";
+import {
+  buildGradingDrafts,
+  buildGradingPayload,
+  isDraftIncomplete,
+  previewQuestionPoints,
+} from "../features/exam-attempts/lib/detailedGrading.js";
 import { formatSubmittedAt } from "../features/exam-attempts/lib/format.js";
 
 // The page's exam/list queries and the detail view's query all go through
@@ -23,6 +29,7 @@ vi.mock("../features/exam-attempts/api/examAttempts.api.js", () => ({
     examDetails: vi.fn(),
     attemptList: vi.fn(),
     attemptDetail: vi.fn(),
+    saveDetailedGrading: vi.fn(),
   },
 }));
 
@@ -86,6 +93,9 @@ describe("mapAnswerRows", () => {
       maxPoints: 1,
       isCorrect: false,
       remarks: null,
+      gradingStatus: null,
+      criteriaResults: null,
+      rubric: null,
     });
   });
 
@@ -139,6 +149,9 @@ describe("mapAnswerRows", () => {
       maxPoints: 10,
       isCorrect: true,
       remarks: "Include only the city name.",
+      gradingStatus: null,
+      criteriaResults: null,
+      rubric: null,
     });
 
     const [skipped] = mapAnswerRows([{ ...SHORT_ROW, chosenAnswer: null }]);
@@ -149,6 +162,44 @@ describe("mapAnswerRows", () => {
   it("maps every row in order", () => {
     const mapped = mapAnswerRows([MCQ_ROW, TF_ROW, SHORT_ROW]);
     expect(mapped.map((q) => q.id)).toEqual([7, 8, 9]);
+  });
+
+  it("passes grading fields through for the detailed grading view", () => {
+    const criteriaResults = [
+      { criterion_id: "c1", name: "Accuracy", weight: 60, level: "complete", reason: "Fully met." },
+      { criterion_id: "c2", name: "Reasoning", weight: 40, level: "partly_wrong", reason: "Thin explanation." },
+    ];
+    const rubric = [
+      { id: "c1", name: "Accuracy", description: "Factually correct.", weight: 60 },
+      { id: "c2", name: "Reasoning", description: "Explains why.", weight: 40 },
+    ];
+    const [q] = mapAnswerRows([
+      { ...SHORT_ROW, gradingStatus: "graded", criteriaResults, rubric },
+    ]);
+
+    expect(q.gradingStatus).toBe("graded");
+    expect(q.criteriaResults).toEqual(criteriaResults);
+    expect(q.rubric).toEqual(rubric);
+  });
+
+  it("passes a failed row's null criteria and live rubric through", () => {
+    const rubric = [
+      { id: "c1", name: "Correct answer", description: "The correct term.", weight: 100 },
+    ];
+    const [q] = mapAnswerRows([
+      {
+        ...SHORT_ROW,
+        points: null,
+        gradingStatus: "failed",
+        criteriaResults: null,
+        rubric,
+      },
+    ]);
+
+    expect(q.points).toBeNull();
+    expect(q.gradingStatus).toBe("failed");
+    expect(q.criteriaResults).toBeNull();
+    expect(q.rubric).toEqual(rubric);
   });
 });
 
@@ -266,6 +317,10 @@ beforeEach(() => {
     questions: DETAIL_ROWS,
     attemptRemarks: SUMMARY,
   });
+  examAttemptsApi.saveDetailedGrading.mockResolvedValue({
+    attempt: null,
+    questions: [],
+  });
 });
 
 // The page reads quizId from route params, so render it under a real Route
@@ -344,6 +399,26 @@ describe("AttemptDetailView", () => {
     expect(within(panel).getAllByText("0/10")).toHaveLength(1);
     // Skipped answers keep the amber "Skipped" line.
     expect(within(panel).getAllByText("Skipped")).toHaveLength(2);
+  });
+
+  it("renders — in the points badge when points is null (failed answer)", async () => {
+    examAttemptsApi.attemptDetail.mockResolvedValue({
+      questions: [{ ...SHORT_ROW, points: null, maxPoints: 5 }],
+      attemptRemarks: SUMMARY,
+    });
+
+    renderAt("1");
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Brian Okafor/ }),
+    );
+    const panel = detailRegion();
+    expect(await within(panel).findAllByRole("article")).toHaveLength(1);
+
+    // The badge shows — alone: no "null/5" and no coerced "0/5".
+    expect(within(panel).getByText("—")).toBeInTheDocument();
+    expect(within(panel).queryByText("null/5")).toBeNull();
+    expect(within(panel).queryByText("0/5")).toBeNull();
+    expect(within(panel).queryByText("—/5")).toBeNull();
   });
 
   it("labels every question type and lists options only where they exist", async () => {
@@ -783,5 +858,466 @@ describe("reasoning question types (attempt detail)", () => {
     expect(
       within(panel).getByText("One clear sentence is enough."),
     ).toBeInTheDocument();
+  });
+});
+
+/* ------------------------------------------------------------------ *
+ * detailedGrading — pure draft/preview/payload helpers                *
+ * ------------------------------------------------------------------ */
+
+const GEN_RUBRIC_FIX = [
+  { id: "c1", name: "Accuracy", description: "Factually correct.", weight: 60 },
+  { id: "c2", name: "Reasoning", description: "Explains why.", weight: 40 },
+];
+const EXPLAIN_RUBRIC_FIX = [
+  { id: "c1", name: "Accuracy", description: "Describes behavior correctly.", weight: 50 },
+  { id: "c2", name: "Coverage", description: "Covers key steps.", weight: 50 },
+];
+
+const GRADING_ROWS = [
+  {
+    questionId: 21,
+    questionText: "Pick option B.",
+    questionType: "multiple-choice",
+    options: ["A", "B", "C", "D"],
+    chosenAnswer: "b",
+    correctAnswer: "b",
+    isCorrect: true,
+    points: 1,
+    maxPoints: 1,
+    remarks: null,
+    gradingStatus: "graded",
+    criteriaResults: null,
+    rubric: null,
+  },
+  {
+    questionId: 22,
+    questionText: "What is a closure and why is it useful?",
+    questionType: "general-open-ended-objective",
+    options: [],
+    chosenAnswer: "A closure captures scope.",
+    correctAnswer: "A closure is a function bundled with its lexical scope.",
+    isCorrect: true,
+    points: 7.6,
+    maxPoints: 10,
+    remarks: "Thin explanation.",
+    gradingStatus: "graded",
+    criteriaResults: [
+      { criterion_id: "c1", name: "Accuracy", weight: 60, level: "complete", reason: "Fully met." },
+      { criterion_id: "c2", name: "Reasoning", weight: 40, level: "partly_wrong", reason: "Thin explanation." },
+    ],
+    rubric: GEN_RUBRIC_FIX,
+  },
+  {
+    questionId: 23,
+    questionText: "Name the keyword used to inherit a class.",
+    questionType: "short-answer",
+    options: [],
+    chosenAnswer: "inherits",
+    correctAnswer: "extends",
+    isCorrect: false,
+    points: null,
+    maxPoints: 10,
+    remarks: null,
+    gradingStatus: "failed",
+    criteriaResults: null,
+    rubric: [
+      { id: "c1", name: "Correct answer", description: "The correct term.", weight: 100 },
+    ],
+  },
+  {
+    questionId: 24,
+    questionText: "Explain what this snippet does.",
+    questionType: "code-explain-open-ended-objective",
+    options: [],
+    chosenAnswer: "It loops.",
+    correctAnswer: "It maps each element to itself plus one, producing [2].",
+    isCorrect: false,
+    points: null,
+    maxPoints: 10,
+    remarks: null,
+    gradingStatus: "failed",
+    criteriaResults: null,
+    rubric: EXPLAIN_RUBRIC_FIX,
+  },
+];
+
+const gradingDrafts = () => buildGradingDrafts(mapAnswerRows(GRADING_ROWS));
+
+describe("detailedGrading helpers", () => {
+  it("classifies rows and joins live descriptions onto stored criteria", () => {
+    const drafts = gradingDrafts();
+
+    expect(drafts.map((d) => d.kind)).toEqual([
+      "readonly",
+      "rubric-graded",
+      "rubric-fresh",
+      "rubric-fresh",
+    ]);
+    expect(drafts[1].criteria.map((c) => c.description)).toEqual([
+      "Factually correct.",
+      "Explains why.",
+    ]);
+    expect(drafts[2].criteria).toEqual([
+      {
+        criterion_id: "c1",
+        name: "Correct answer",
+        weight: 100,
+        description: "The correct term.",
+        level: null,
+        reason: "",
+      },
+    ]);
+  });
+
+  it("previews points with server rounding (33/33/34, max 3 → 2.6)", () => {
+    const row = {
+      ...GRADING_ROWS[1],
+      maxPoints: 3,
+      rubric: [
+        { id: "c1", name: "A", description: "a", weight: 33 },
+        { id: "c2", name: "B", description: "b", weight: 33 },
+        { id: "c3", name: "C", description: "c", weight: 34 },
+      ],
+      criteriaResults: [
+        { criterion_id: "c1", name: "A", weight: 33, level: "minor_gaps", reason: "r" },
+        { criterion_id: "c2", name: "B", weight: 33, level: "complete", reason: "r" },
+        { criterion_id: "c3", name: "C", weight: 34, level: "correct_but_lacking", reason: "r" },
+      ],
+    };
+    const [draft] = buildGradingDrafts(mapAnswerRows([row]));
+
+    expect(previewQuestionPoints(draft)).toBe(2.6);
+  });
+
+  it("applies the zero gate in preview (first criterion unrelated ⇒ 0)", () => {
+    const drafts = gradingDrafts();
+    drafts[1].criteria[0].level = "unrelated";
+
+    expect(previewQuestionPoints(drafts[1])).toBe(0);
+  });
+
+  it("marks a started-but-unfinished fresh answer incomplete and excludes it from the payload", () => {
+    const drafts = gradingDrafts();
+    drafts[3].criteria[0].level = "complete";
+
+    expect(isDraftIncomplete(drafts[3])).toBe(true);
+    expect(previewQuestionPoints(drafts[3])).toBeNull();
+    expect(buildGradingPayload([drafts[3]])).toEqual([]);
+  });
+
+  it("builds a changed-only payload with full criteria per changed question and trimmed reasons", () => {
+    const drafts = gradingDrafts();
+    drafts[1].criteria[1].reason = "  Edited reason.  "; // reason-only change
+    drafts[2].criteria[0].level = "complete";
+    drafts[2].criteria[0].reason = "  Correct term.  ";
+
+    expect(buildGradingPayload(drafts)).toEqual([
+      {
+        questionId: 22,
+        criteria: [
+          { criterion_id: "c1", level: "complete", reason: "Fully met." },
+          { criterion_id: "c2", level: "partly_wrong", reason: "Edited reason." },
+        ],
+      },
+      {
+        questionId: 23,
+        criteria: [{ criterion_id: "c1", level: "complete", reason: "Correct term." }],
+      },
+    ]);
+  });
+});
+
+/* ------------------------------------------------------------------ *
+ * Detailed grading view tab — rendering, drafts, save, back-confirm   *
+ * ------------------------------------------------------------------ */
+
+describe("Detailed grading view tab", () => {
+  beforeEach(() => {
+    // Fresh object per call, like a real fetch: the post-save invalidation
+    // refetch must produce a new data identity for drafts to rebuild.
+    examAttemptsApi.attemptDetail.mockImplementation(async () => ({
+      questions: GRADING_ROWS.map((row) => ({ ...row })),
+      attemptRemarks: SUMMARY,
+      attemptStatus: "completed",
+    }));
+    examAttemptsApi.saveDetailedGrading.mockResolvedValue({
+      attempt: { id: 1003, status: "completed", rawScore: 18.6, maxPossibleScore: 21, score: 88 },
+      questions: [],
+    });
+  });
+
+  // jsdom does not apply Tailwind's `hidden`, so scope card queries to the
+  // grading section element instead of counting the hidden detail-tab cards.
+  const gradingCards = async (panel) => {
+    await waitFor(() =>
+      expect(
+        panel.querySelector('section[aria-label="Detailed grading"]'),
+      ).not.toBeNull(),
+    );
+    return within(
+      panel.querySelector('section[aria-label="Detailed grading"]'),
+    ).findAllByRole("article");
+  };
+
+  async function openGradingTab() {
+    renderAt("1");
+    fireEvent.click(await screen.findByRole("button", { name: /Brian Okafor/ }));
+    const panel = screen.getByRole("region", { name: "Attempt details" });
+    fireEvent.click(within(panel).getByRole("button", { name: "Detailed grading view" }));
+    const cards = await gradingCards(panel);
+    // Cards default to collapsed; expand them like a teacher would.
+    for (const card of cards) {
+      const expandButton = within(card).queryByRole("button", { name: "Expand question" });
+      if (expandButton) fireEvent.click(expandButton);
+    }
+    return { panel, cards };
+  }
+
+  const cardWith = (cards, questionText) =>
+    cards.find((card) => within(card).queryByText(questionText));
+
+  it("renders all questions with reference answers and editable rubric rows; MC stays read-only", async () => {
+    const { panel, cards } = await openGradingTab();
+    expect(cards).toHaveLength(4);
+
+    const genCard = cardWith(cards, "What is a closure and why is it useful?");
+    expect(within(genCard).getByText("Factually correct.")).toBeInTheDocument();
+    expect(within(genCard).getByText("Explains why.")).toBeInTheDocument();
+    expect(within(genCard).getByText(/60%/)).toBeInTheDocument();
+    expect(within(genCard).getByText("7.6/10")).toBeInTheDocument();
+    expect(within(genCard).getByLabelText("Level for Accuracy")).toHaveValue("complete");
+    expect(within(genCard).getByLabelText("Level for Reasoning")).toHaveValue("partly_wrong");
+    expect(within(genCard).getByLabelText("Reason for Reasoning")).toHaveValue("Thin explanation.");
+    // Reference + student answers are shown read-only.
+    expect(
+      within(genCard).getByText("A closure is a function bundled with its lexical scope."),
+    ).toBeInTheDocument();
+    expect(within(genCard).getByText("A closure captures scope.")).toBeInTheDocument();
+
+    const mcCard = cardWith(cards, "Pick option B.");
+    expect(within(mcCard).getByText("1/1")).toBeInTheDocument();
+    expect(within(mcCard).queryAllByRole("combobox")).toHaveLength(0);
+
+    const shortCard = cardWith(cards, "Name the keyword used to inherit a class.");
+    expect(within(shortCard).getByLabelText("Level for Correct answer")).toHaveValue("");
+    expect(within(shortCard).getByLabelText("Reason for Correct answer")).toHaveValue("");
+    // Badge + per-criterion contribution both render — while unselected.
+    expect(within(shortCard).getAllByText("—")).toHaveLength(2);
+
+    expect(within(panel).getByRole("button", { name: "Save changes" })).toBeDisabled();
+    expect(within(panel).getByRole("button", { name: "Reset" })).toBeDisabled();
+  });
+
+  it("level change updates the preview total and contribution, and enables Save", async () => {
+    const { panel, cards } = await openGradingTab();
+    const genCard = cardWith(cards, "What is a closure and why is it useful?");
+
+    fireEvent.change(within(genCard).getByLabelText("Level for Reasoning"), {
+      target: { value: "complete" },
+    });
+
+    expect(within(genCard).getByText("10/10")).toBeInTheDocument();
+    expect(within(genCard).getByText("4 pts")).toBeInTheDocument();
+    expect(within(panel).getByRole("button", { name: "Save changes" })).not.toBeDisabled();
+  });
+
+  it("zero gate: setting the first criterion unrelated previews 0", async () => {
+    const { cards } = await openGradingTab();
+    const genCard = cardWith(cards, "What is a closure and why is it useful?");
+
+    fireEvent.change(within(genCard).getByLabelText("Level for Accuracy"), {
+      target: { value: "unrelated" },
+    });
+
+    expect(within(genCard).getByText("0/10")).toBeInTheDocument();
+    expect(within(genCard).getByText("0 pts")).toBeInTheDocument();
+  });
+
+  it("edits survive tab switches; Reset restores loaded values", async () => {
+    const { panel, cards } = await openGradingTab();
+    const genCard = cardWith(cards, "What is a closure and why is it useful?");
+    const reasoningLevel = within(genCard).getByLabelText("Level for Reasoning");
+
+    fireEvent.change(reasoningLevel, { target: { value: "complete" } });
+    fireEvent.click(within(panel).getByRole("button", { name: "Detailed attempt view" }));
+    fireEvent.click(within(panel).getByRole("button", { name: "Detailed grading view" }));
+
+    const cardsAgain = await gradingCards(panel);
+    const genAgain = cardWith(cardsAgain, "What is a closure and why is it useful?");
+    expect(within(genAgain).getByLabelText("Level for Reasoning")).toHaveValue("complete");
+
+    fireEvent.click(within(panel).getByRole("button", { name: "Reset" }));
+    expect(within(genAgain).getByLabelText("Level for Reasoning")).toHaveValue("partly_wrong");
+    expect(within(panel).getByRole("button", { name: "Save changes" })).toBeDisabled();
+  });
+
+  it("a started fresh answer blocks Save until every criterion has a level", async () => {
+    const { panel, cards } = await openGradingTab();
+    const explCard = cardWith(cards, "Explain what this snippet does.");
+    const saveButton = within(panel).getByRole("button", { name: "Save changes" });
+
+    fireEvent.change(within(explCard).getByLabelText("Level for Accuracy"), {
+      target: { value: "complete" },
+    });
+    expect(saveButton).toBeDisabled();
+    expect(
+      within(panel).getByText("Select a level for every criterion before saving."),
+    ).toBeInTheDocument();
+
+    fireEvent.change(within(explCard).getByLabelText("Level for Coverage"), {
+      target: { value: "minor_gaps" },
+    });
+    expect(saveButton).not.toBeDisabled();
+  });
+
+  it("Save PUTs only changed questions (full criteria each) and clears drafts after success", async () => {
+    // Second fetch (post-save invalidation) returns the persisted rows,
+    // like the real server: deep-changed data defeats structural sharing
+    // and triggers the draft rebuild.
+    let detailCalls = 0;
+    examAttemptsApi.attemptDetail.mockImplementation(async () => {
+      detailCalls += 1;
+      if (detailCalls === 1) {
+        return {
+          questions: GRADING_ROWS.map((row) => ({ ...row })),
+          attemptRemarks: SUMMARY,
+          attemptStatus: "completed",
+        };
+      }
+      return {
+        questions: GRADING_ROWS.map((row) => {
+          if (row.questionId === 22) {
+            return {
+              ...row,
+              criteriaResults: [
+                row.criteriaResults[0],
+                { ...row.criteriaResults[1], reason: "Edited reason." },
+              ],
+            };
+          }
+          if (row.questionId === 23) {
+            return {
+              ...row,
+              points: 10,
+              isCorrect: true,
+              gradingStatus: "graded",
+              criteriaResults: [
+                { criterion_id: "c1", name: "Correct answer", weight: 100, level: "complete", reason: "Correct term." },
+              ],
+            };
+          }
+          return { ...row };
+        }),
+        attemptRemarks: SUMMARY,
+        attemptStatus: "completed",
+      };
+    });
+
+    const { panel, cards } = await openGradingTab();
+    const genCard = cardWith(cards, "What is a closure and why is it useful?");
+    const shortCard = cardWith(cards, "Name the keyword used to inherit a class.");
+
+    fireEvent.change(within(genCard).getByLabelText("Reason for Reasoning"), {
+      target: { value: "Edited reason." },
+    });
+    fireEvent.change(within(shortCard).getByLabelText("Level for Correct answer"), {
+      target: { value: "complete" },
+    });
+    fireEvent.change(within(shortCard).getByLabelText("Reason for Correct answer"), {
+      target: { value: "  Correct term.  " },
+    });
+
+    fireEvent.click(within(panel).getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() =>
+      expect(examAttemptsApi.saveDetailedGrading).toHaveBeenCalledTimes(1),
+    );
+    expect(examAttemptsApi.saveDetailedGrading).toHaveBeenCalledWith("1", 1003, [
+      {
+        questionId: 22,
+        criteria: [
+          { criterion_id: "c1", level: "complete", reason: "Fully met." },
+          { criterion_id: "c2", level: "partly_wrong", reason: "Edited reason." },
+        ],
+      },
+      {
+        questionId: 23,
+        criteria: [{ criterion_id: "c1", level: "complete", reason: "Correct term." }],
+      },
+    ]);
+
+    // Refetch rebuilds drafts from loaded values → clean again.
+    await waitFor(() =>
+      expect(within(panel).getByRole("button", { name: "Save changes" })).toBeDisabled(),
+    );
+  });
+
+  it("successful save updates the header snapshot with the server totals", async () => {
+    const { panel, cards } = await openGradingTab();
+    const genCard = cardWith(cards, "What is a closure and why is it useful?");
+
+    fireEvent.change(within(genCard).getByLabelText("Level for Reasoning"), {
+      target: { value: "complete" },
+    });
+    fireEvent.click(within(panel).getByRole("button", { name: "Save changes" }));
+
+    expect(
+      await within(panel).findByText(
+        `18.6/21 • ${formatSubmittedAt(BRIAN_ATTEMPT.submittedAt)}`,
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("failed save keeps edits and shows the error", async () => {
+    examAttemptsApi.saveDetailedGrading.mockRejectedValue(
+      new ApiError("Failed to save grading changes", { status: 500 }),
+    );
+    const { panel, cards } = await openGradingTab();
+    const genCard = cardWith(cards, "What is a closure and why is it useful?");
+    const reasonBox = within(genCard).getByLabelText("Reason for Reasoning");
+
+    fireEvent.change(reasonBox, { target: { value: "Edited reason." } });
+    fireEvent.click(within(panel).getByRole("button", { name: "Save changes" }));
+
+    expect(await within(panel).findByRole("alert")).toHaveTextContent(
+      "Failed to save grading changes",
+    );
+    expect(reasonBox).toHaveValue("Edited reason.");
+    expect(within(panel).getByRole("button", { name: "Save changes" })).not.toBeDisabled();
+  });
+
+  it("Back with unsaved edits asks for confirmation; cancel stays, confirm leaves", async () => {
+    const { panel, cards } = await openGradingTab();
+    const genCard = cardWith(cards, "What is a closure and why is it useful?");
+
+    fireEvent.change(within(genCard).getByLabelText("Level for Reasoning"), {
+      target: { value: "complete" },
+    });
+
+    fireEvent.click(within(panel).getByRole("button", { name: "Back to attempts list" }));
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByText("Discard unsaved grading changes?")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(within(panel).getByRole("heading", { level: 2, name: "Brian Okafor" })).toBeInTheDocument();
+
+    fireEvent.click(within(panel).getByRole("button", { name: "Back to attempts list" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Discard changes" }));
+    expect(await screen.findByRole("button", { name: /Brian Okafor/ })).toBeInTheDocument();
+  });
+
+  it("inputs stay disabled when the attempt status is missing (stale backend)", async () => {
+    examAttemptsApi.attemptDetail.mockResolvedValue({
+      questions: GRADING_ROWS,
+      attemptRemarks: SUMMARY,
+      attemptStatus: null,
+    });
+    const { cards } = await openGradingTab();
+    const genCard = cardWith(cards, "What is a closure and why is it useful?");
+
+    expect(within(genCard).getByLabelText("Level for Accuracy")).toBeDisabled();
+    expect(within(genCard).getByLabelText("Reason for Accuracy")).toBeDisabled();
   });
 });

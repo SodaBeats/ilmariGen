@@ -4,7 +4,8 @@
 //   GET /api/student/quiz-access/:quizToken/summary?attemptId=N
 //     — the pollable post-submission summary behind the student results page
 //       (show_student_summary). While grading is still running the attempt is
-//       'in-progress' and score/summary come back null; 'completed' returns
+//       'in-progress' or 'grading' (both surface as 'in-progress') and
+//       score/summary come back null; 'completed' returns
 //       raw/max + attempt_remarks; 'needs-review' returns nulls with a status
 //       the client turns into a "teacher will review" message.
 //     — gated on the quiz's misc.show_student_summary (403 otherwise),
@@ -50,6 +51,7 @@ let defaultQuizToken: string;
 
 let completedAttemptId: number;
 let inProgressAttemptId: number;
+let gradingAttemptId: number;
 let needsReviewAttemptId: number;
 let foreignAttemptId: number; // belongs to student2
 let hiddenAttemptId: number; // belongs to the flag-off quiz
@@ -159,6 +161,11 @@ beforeAll(async () => {
       {
         quiz_id: summaryQuizId,
         user_id: studentId,
+        status: 'grading',
+      },
+      {
+        quiz_id: summaryQuizId,
+        user_id: studentId,
         status: 'needs-review',
         attempt_remarks:
           'Automated grading failed. Attempt needs manual review by the teacher.',
@@ -186,15 +193,17 @@ beforeAll(async () => {
     !attempts[1] ||
     !attempts[2] ||
     !attempts[3] ||
-    !attempts[4]
+    !attempts[4] ||
+    !attempts[5]
   ) {
     throw new Error('Failed to seed attempts');
   }
   completedAttemptId = attempts[0].id;
   inProgressAttemptId = attempts[1].id;
-  needsReviewAttemptId = attempts[2].id;
-  foreignAttemptId = attempts[3].id;
-  hiddenAttemptId = attempts[4].id;
+  gradingAttemptId = attempts[2].id;
+  needsReviewAttemptId = attempts[3].id;
+  foreignAttemptId = attempts[4].id;
+  hiddenAttemptId = attempts[5].id;
 });
 
 afterAll(async () => {
@@ -232,6 +241,20 @@ describe('GET /api/student/quiz-access/:quizToken/summary', () => {
   it('200 — in-progress attempt (grading still running) returns nulls', async () => {
     const res = await request(app)
       .get(summaryUrl(summaryQuizToken, inProgressAttemptId))
+      .set(authHeader(studentToken));
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      success: true,
+      status: 'in-progress',
+      score: null,
+      summary: null,
+    });
+  });
+
+  it('200 — grading attempt (save-first) surfaces as in-progress with nulls', async () => {
+    const res = await request(app)
+      .get(summaryUrl(summaryQuizToken, gradingAttemptId))
       .set(authHeader(studentToken));
 
     expect(res.status).toBe(200);

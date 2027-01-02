@@ -9,9 +9,11 @@
 // is per-tab and short-lived):
 //   progress: sf:attempt:progress:${quizToken}
 //   timer:    sf:attempt:timer:${attemptId}:${questionId}
+//   closed:   sf:attempt:closed:${attemptId}
 
 const PROGRESS_PREFIX = "sf:attempt:progress:";
 const TIMER_PREFIX = "sf:attempt:timer:";
+const CLOSED_PREFIX = "sf:attempt:closed:";
 
 export function progressKey(quizToken) {
   return `${PROGRESS_PREFIX}${quizToken}`;
@@ -19,6 +21,10 @@ export function progressKey(quizToken) {
 
 export function timerKey(attemptId, questionId) {
   return `${TIMER_PREFIX}${attemptId}:${questionId}`;
+}
+
+export function closedKey(attemptId) {
+  return `${CLOSED_PREFIX}${attemptId}`;
 }
 
 function emptyProgress() {
@@ -73,7 +79,27 @@ export function saveProgress(
 const closedAttempts = new Set();
 
 export function markAttemptClosed(attemptId) {
+  if (!attemptId) return;
   closedAttempts.add(String(attemptId));
+  try {
+    sessionStorage.setItem(closedKey(attemptId), "1");
+  } catch (error) {
+    console.error("Failed to mark attempt closed: ", error);
+  }
+}
+
+// sessionStorage is the source of truth (per-tab, survives reload/Back);
+// the in-memory Set is only a fallback when storage is unavailable.
+// clearAttempt deliberately keeps the closed marker — a submitted attempt
+// must stay closed for the rest of the tab session (new attempts have
+// fresh ids, so they never collide with it).
+export function isAttemptClosed(attemptId) {
+  if (!attemptId) return false;
+  try {
+    return sessionStorage.getItem(closedKey(attemptId)) !== null;
+  } catch {
+    return closedAttempts.has(String(attemptId));
+  }
 }
 
 export function getTimerStart({
@@ -104,7 +130,7 @@ export function getTimerStart({
     }
 
     // Missing or invalid: create one, unless this attempt is already submitted
-    if (!closedAttempts.has(String(attemptId))) {
+    if (!isAttemptClosed(attemptId)) {
       sessionStorage.setItem(key, String(now));
     }
     return now;

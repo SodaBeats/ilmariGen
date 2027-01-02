@@ -33,12 +33,13 @@ function boolIndex(answer) {
  *
  * @param {Array<object>} rows API rows: questionId, questionText,
  *   questionType, options[], chosenAnswer, correctAnswer, isCorrect,
- *   points, maxPoints, remarks
+ *   points, maxPoints, remarks, gradingStatus, criteriaResults, rubric
  * @returns {Array<object>} view rows: id, type, text, options (MCQ array,
  *   null otherwise — the view synthesizes T/F's ["True","False"]),
  *   correctIndex/chosenIndex (MCQ/T-F, null when skipped or unexpected),
  *   correctText/chosenText (reasoning types only), points, maxPoints,
- *   isCorrect, remarks
+ *   isCorrect, remarks, gradingStatus (null on stale-backend rows),
+ *   criteriaResults (stored snapshot or null), rubric (live rubric or null)
  */
 export function mapAnswerRows(rows) {
   return rows.map((row) => {
@@ -50,6 +51,9 @@ export function mapAnswerRows(rows) {
       maxPoints: row.maxPoints,
       isCorrect: row.isCorrect,
       remarks: row.remarks,
+      gradingStatus: row.gradingStatus ?? null,
+      criteriaResults: row.criteriaResults ?? null,
+      rubric: row.rubric ?? null,
     };
 
     if (isReasoningQuestionType(row.questionType)) {

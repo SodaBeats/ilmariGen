@@ -1,6 +1,7 @@
 import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import { verifyToken } from '../middlewares/auth.middleware.js';
+import { verifyStudent } from '../middlewares/studentAuthz.middleware.js';
 import { quizAccessValidator } from '../middlewares/quizAccessValidator.middleware.js';
 import { userBasedRateLimiter } from '../middlewares/userBasedRateLimiter.middleware.js';
 import { UserQuizzesRepository } from '../repository/UserQuizzesRepository.js';
@@ -15,6 +16,7 @@ const router = express.Router();
 router.post(
   '/',
   verifyToken,
+  verifyStudent,
   userBasedRateLimiter(5, 5),
   quizAccessValidator,
   async (req: Request, res: Response, next: NextFunction) => {
@@ -113,6 +115,7 @@ router.post(
 router.get(
   '/:quizToken',
   verifyToken,
+  verifyStudent,
   userBasedRateLimiter(5, 5),
   async (req, res, next) => {
     const { quizToken } = req.params;
@@ -201,11 +204,20 @@ router.get(
           .json({ success: false, message: 'This quiz has no questions' });
       }
 
+      // Students must never receive rubrics or model answers
+      // (grading_defaults is likewise never selected on this path);
+      // maxPoints may be sent. The submit endpoint re-fetches live
+      // questions and only uses submitted ids, so stripping
+      // correctAnswer here is safe.
+      const studentQuestions = questions.map(
+        ({ rubric: _rubric, correctAnswer: _correctAnswer, ...rest }) => rest,
+      );
+
       return res.status(200).json({
         success: true,
         message: 'Quiz Found!',
         quiz: quiz,
-        questions: questions,
+        questions: studentQuestions,
         attemptStart: attemptStart?.start,
         attemptId: attemptStart?.id,
         totalAttempts: quiz.totalAttempts,
@@ -222,6 +234,7 @@ router.get(
 router.get(
   '/:quizToken/summary',
   verifyToken,
+  verifyStudent,
   userBasedRateLimiter(5, 5),
   async (req, res, next) => {
     const { quizToken } = req.params;
@@ -290,6 +303,18 @@ router.get(
         });
       }
 
+      // 'grading' — save-first grading is running synchronously inside the
+      // submit request; surface it exactly like 'in-progress' so the
+      // results page keeps polling until grading finishes or fails.
+      if (attempt.status === 'grading') {
+        return res.status(200).json({
+          success: true,
+          status: 'in-progress',
+          score: null,
+          summary: null,
+        });
+      }
+
       // 'in-progress' — grading still running (or the attempt never closed)
       return res.status(200).json({
         success: true,
@@ -306,6 +331,7 @@ router.get(
 router.delete(
   '/:quizToken',
   verifyToken,
+  verifyStudent,
   userBasedRateLimiter(5, 5),
   async (req, res, next) => {
     const userId = Number(req.user.id);

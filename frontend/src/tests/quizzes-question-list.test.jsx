@@ -14,6 +14,10 @@ const editingQuestion = {
   optionD: "",
   correctAnswer: "A closure bundles a function with its lexical scope.",
   timeLimit: 60,
+  maxPoints: 10,
+  rubric: [
+    { id: "c1", name: "Accuracy", description: "Factually correct.", weight: 100 },
+  ],
 };
 
 function renderEditView(question, setEditingQuestion = noop) {
@@ -102,5 +106,75 @@ describe("QuestionList edit view correct-answer field", () => {
     expect(
       screen.queryByPlaceholderText("Enter the reference answer..."),
     ).toBeNull();
+  });
+});
+
+describe("QuestionList edit view grading fields", () => {
+  it("shows stored max points and rubric for a reasoning question", () => {
+    renderEditView(editingQuestion);
+
+    expect(screen.getByLabelText("Max points")).toHaveValue(10);
+    expect(screen.getByLabelText("Name")).toHaveValue("Accuracy");
+    expect(screen.getByLabelText("Weight")).toHaveValue(100);
+    expect(
+      screen.getByRole("button", { name: "Save changes" }),
+    ).not.toBeDisabled();
+  });
+
+  it("shows max points but no rubric editor for multiple-choice", () => {
+    renderEditView({ ...editingQuestion, questionType: "multiple-choice" });
+
+    expect(screen.getByLabelText("Max points")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Name")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add criterion" })).toBeNull();
+  });
+
+  it("disables Save while rubric weights exceed 100, with the exceed subtext", () => {
+    renderEditView({
+      ...editingQuestion,
+      rubric: [
+        { id: "c1", name: "Accuracy", description: "Correct.", weight: 110 },
+      ],
+    });
+
+    expect(screen.getByText(/Criteria weights exceed 100/)).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Save changes" }),
+    ).toBeDisabled();
+  });
+
+  it("disables Save for a legacy reasoning question whose rubric is null", () => {
+    renderEditView({ ...editingQuestion, rubric: null });
+
+    expect(
+      screen.getByRole("button", { name: "Add criterion" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Save changes" }),
+    ).toBeDisabled();
+  });
+
+  it("deep-clones the rubric when opening the editor from the list", () => {
+    const setEditingQuestion = vi.fn();
+    render(
+      <QuestionList
+        isFetching={false}
+        questions={[editingQuestion]}
+        onUpdateQuestion={noop}
+        selectedQuiz={{ id: 1, attemptCount: 0 }}
+        editingQuestion={null}
+        setEditingQuestion={setEditingQuestion}
+      />,
+    );
+
+    fireEvent.click(screen.getByText(/Q1:/));
+
+    const drafts = setEditingQuestion.mock.calls
+      .map(([draft]) => draft)
+      .filter(Boolean);
+    const draft = drafts[drafts.length - 1];
+    expect(draft.rubric).toEqual(editingQuestion.rubric);
+    expect(draft.rubric).not.toBe(editingQuestion.rubric);
+    expect(draft.rubric[0]).not.toBe(editingQuestion.rubric[0]);
   });
 });
