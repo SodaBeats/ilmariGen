@@ -5,6 +5,7 @@ import { DashboardPage } from "../features/dashboard/pages/DashboardPage";
 import { LoginPage } from "../features/auth/pages/LoginPage";
 import { QuizzesPage } from "../features/quizzes/pages/QuizzesPage";
 import { StudentTokenPage } from "../features/student-quiz/pages/StudentTokenPage";
+import { StudentDashboardPage } from "../features/student-dashboard/pages/StudentDashboardPage";
 import { StudentQuizPage } from "../features/student-quiz/pages/StudentQuizPage";
 import { ResultsPage } from "../features/student-quiz/pages/ResultsPage";
 import { ClassesPage } from "../features/classes/pages/ClassesPage";
@@ -129,8 +130,20 @@ export function AppRoutes() {
             </RequireRole>
           }
         />
+        {/* Student home is the dashboard now; the token-entry page moved to
+            /student/token (the dashboard's "Input quiz token" button sends
+            students there). The student-home path stays /student, so
+            RequireRole/RootRedirector/LoginPage redirects are unchanged. */}
         <Route
           path="/student"
+          element={
+            <RequireRole role="student">
+              <StudentDashboardPage />
+            </RequireRole>
+          }
+        />
+        <Route
+          path="/student/token"
           element={
             <RequireRole role="student">
               <StudentTokenPage />

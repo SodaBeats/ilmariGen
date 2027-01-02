@@ -20,7 +20,10 @@ vi.mock("../features/dashboard/pages/DashboardPage", () => ({
   DashboardPage: () => <div>Dashboard page</div>,
 }));
 vi.mock("../features/student-quiz/pages/StudentTokenPage", () => ({
-  StudentTokenPage: () => <div>Student home</div>,
+  StudentTokenPage: () => <div>Student token page</div>,
+}));
+vi.mock("../features/student-dashboard/pages/StudentDashboardPage", () => ({
+  StudentDashboardPage: () => <div>Student dashboard</div>,
 }));
 vi.mock("../features/auth/pages/LoginPage", () => ({
   LoginPage: () => <div>login page</div>,
@@ -71,7 +74,7 @@ describe("router — admin routes", () => {
 
   it("sends a student hitting an admin route to the student home", () => {
     renderAt("/admin", { role: "student" });
-    expect(screen.getByText("Student home")).toBeInTheDocument();
+    expect(screen.getByText("Student dashboard")).toBeInTheDocument();
     expect(screen.queryByText("Admin dashboard page")).not.toBeInTheDocument();
   });
 

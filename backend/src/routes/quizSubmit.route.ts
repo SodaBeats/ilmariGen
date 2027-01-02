@@ -1,6 +1,7 @@
 import express from 'express';
 import { db } from '../db/db.js';
 import { verifyToken } from '../middlewares/auth.middleware.js';
+import { verifyStudent } from '../middlewares/studentAuthz.middleware.js';
 import { userBasedRateLimiter } from '../middlewares/userBasedRateLimiter.middleware.js';
 import { scoreExactAnswer } from '../services/getScore.service.js';
 import {
@@ -45,6 +46,7 @@ type GradedOutcome = {
 router.patch(
   '/',
   verifyToken,
+  verifyStudent,
   userBasedRateLimiter(3, 1),
   async (req, res, next) => {
     const { questions, answers, quiz, attemptId } = req.body;
