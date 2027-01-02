@@ -13,9 +13,10 @@ function formatDueDate(iso) {
 // only while attempts remain and the quiz is not past due ("Closed" wins
 // over "No attempts left" when both apply); a missed quiz shows its label;
 // everything else is Start — disabled when an in-progress attempt already
-// exists (resume is out of scope), otherwise wired to `onStart` (inert
-// until Phase 3 passes a handler).
-function QuizCardAction({ quiz, now, onStart }) {
+// exists (resume is out of scope). Start/Retake call `onStart(quiz)` (the
+// page POSTs quiz-access, then navigates) and stay disabled while a start
+// is pending, so one click can't create duplicate attempts.
+function QuizCardAction({ quiz, now, onStart, starting }) {
   const pastDue = new Date(quiz.dueDate) <= now;
 
   if (quiz.attemptsUsed > 0) {
@@ -26,7 +27,12 @@ function QuizCardAction({ quiz, now, onStart }) {
       return <StatusLabel label="No attempts left" />;
     }
     return (
-      <Button variant="primary" className="w-full py-2 text-sm" onClick={() => {}}>
+      <Button
+        variant="primary"
+        className="w-full py-2 text-sm"
+        disabled={starting}
+        onClick={() => onStart?.(quiz)}
+      >
         Retake
       </Button>
     );
@@ -48,6 +54,7 @@ function QuizCardAction({ quiz, now, onStart }) {
     <Button
       variant="primary"
       className="w-full py-2 text-sm"
+      disabled={starting}
       onClick={() => onStart?.(quiz)}
     >
       Start
@@ -63,7 +70,7 @@ function StatusLabel({ label }) {
   );
 }
 
-export function StudentQuizCard({ quiz, now, onStart }) {
+export function StudentQuizCard({ quiz, now, onStart, starting }) {
   // `anyone` quizzes have no class/subject — render only the segments that
   // exist (teacher only), joined by " · ".
   const classLine = [quiz.className, quiz.subject, quiz.teacherName]
@@ -83,7 +90,7 @@ export function StudentQuizCard({ quiz, now, onStart }) {
         </p>
       )}
       <div className="mt-auto pt-4">
-        <QuizCardAction quiz={quiz} now={now} onStart={onStart} />
+        <QuizCardAction quiz={quiz} now={now} onStart={onStart} starting={starting} />
       </div>
     </div>
   );

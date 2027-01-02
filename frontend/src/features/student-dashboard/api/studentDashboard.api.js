@@ -36,4 +36,18 @@ export const studentDashboardApi = {
       totalPages: data.totalPages,
     };
   },
+
+  // Same POST the token page uses: creates the in-progress attempt row
+  // server-side and returns the quiz's shareToken to navigate to.
+  startQuiz(shareToken) {
+    return apiRequest(
+      "/api/student/quiz-access",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: shareToken }),
+      },
+      { fallbackMessage: "Failed to start quiz" },
+    );
+  },
 };

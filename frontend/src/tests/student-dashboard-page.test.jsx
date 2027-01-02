@@ -1,17 +1,23 @@
 // StudentDashboardPage wired to GET /api/student/dashboard: the api module
-// is mocked at the api layer (studentDashboardApi.fetchDashboard) so the
-// real hook + page run against it; one test exercises the real api mapping
+// is mocked at the api layer (fetchDashboard + startQuiz) so the real
+// hooks + page run against it; two tests exercise the real api calls
 // against a stubbed fetch. Renders the page directly with ThemeProvider +
-// AuthContext + MemoryRouter — does NOT import AppRoutes, per AGENTS.md.
+// AuthContext + MemoryRouter (quiz route stubbed) — does NOT import
+// AppRoutes, per AGENTS.md.
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { MemoryRouter, Routes, Route, useParams } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import toast from "react-hot-toast";
 import { AuthContext } from "../app/providers/AuthProvider";
 import { ThemeProvider } from "../app/providers/ThemeProvider";
 import { configureApiClient } from "../lib/api.js";
 import { StudentDashboardPage } from "../features/student-dashboard/pages/StudentDashboardPage";
 import { studentDashboardApi } from "../features/student-dashboard/api/studentDashboard.api.js";
+
+vi.mock("react-hot-toast", () => ({
+  default: { success: vi.fn(), error: vi.fn() },
+}));
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const future = (days = 5) => new Date(Date.now() + days * DAY_MS).toISOString();
@@ -84,6 +90,11 @@ function defaultImpl({ tab, page }) {
   return Promise.resolve(missedPage);
 }
 
+function QuizRouteStub() {
+  const { shareToken } = useParams();
+  return <div>{`Quiz page ${shareToken}`}</div>;
+}
+
 const renderPage = () =>
   render(
     <ThemeProvider>
@@ -103,7 +114,10 @@ const renderPage = () =>
           }}
         >
           <MemoryRouter initialEntries={["/student"]}>
-            <StudentDashboardPage />
+            <Routes>
+              <Route path="/student" element={<StudentDashboardPage />} />
+              <Route path="/student/quiz/:shareToken" element={<QuizRouteStub />} />
+            </Routes>
           </MemoryRouter>
         </AuthContext.Provider>
       </QueryClientProvider>
@@ -115,7 +129,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("studentDashboardApi.fetchDashboard", () => {
+describe("studentDashboardApi", () => {
   it("maps quizTitle to title and requests tab/page", async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(
@@ -182,11 +196,43 @@ describe("studentDashboardApi.fetchDashboard", () => {
       totalPages: 3,
     });
   });
+
+  it("startQuiz POSTs { token } to quiz-access and returns the payload", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({ success: true, shareToken: "returned-token" }),
+        { status: 200 },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    configureApiClient({
+      getAccessToken: () => "test-token",
+      refresh: async () => null,
+      onUnauthorized: () => {},
+    });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const result = await studentDashboardApi.startQuiz("token-alpha");
+
+    expect(result).toEqual({ success: true, shareToken: "returned-token" });
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      "http://localhost:3000/api/student/quiz-access",
+    );
+    expect(fetchMock.mock.calls[0][1].method).toBe("POST");
+    expect(fetchMock.mock.calls[0][1].body).toBe(
+      JSON.stringify({ token: "token-alpha" }),
+    );
+  });
 });
 
 describe("StudentDashboardPage", () => {
   beforeEach(() => {
+    toast.success.mockClear();
+    toast.error.mockClear();
     vi.spyOn(studentDashboardApi, "fetchDashboard").mockImplementation(defaultImpl);
+    vi.spyOn(studentDashboardApi, "startQuiz").mockResolvedValue({
+      shareToken: "token-alpha",
+    });
   });
 
   it("renders the returned items in order with the class line segments", async () => {
@@ -321,5 +367,133 @@ describe("StudentDashboardPage", () => {
     expect(await screen.findByText("Anyone Quiz")).toBeInTheDocument();
     expect(screen.getByText("Ms. Cruz")).toBeInTheDocument();
     expect(screen.queryByText(/Grade 10 - Rizal/)).toBeNull();
+  });
+
+  it("Start calls startQuiz with the card's shareToken and navigates to the returned token", async () => {
+    studentDashboardApi.startQuiz.mockResolvedValue({
+      shareToken: "returned-token",
+    });
+    renderPage();
+    await screen.findByText("Todo Alpha");
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Start" })[0]);
+
+    expect(await screen.findByText("Quiz page returned-token")).toBeInTheDocument();
+    expect(studentDashboardApi.startQuiz).toHaveBeenCalledTimes(1);
+    expect(studentDashboardApi.startQuiz).toHaveBeenCalledWith("token-alpha");
+    expect(toast.success).toHaveBeenCalledWith("Quiz found! Starting...");
+    expect(screen.queryByText("Todo Alpha")).toBeNull();
+  });
+
+  it("Retake calls startQuiz with the card's shareToken", async () => {
+    renderPage();
+    await screen.findByText("Todo Alpha");
+    fireEvent.click(screen.getByRole("tab", { name: "Completed" }));
+    await screen.findByText("Completed Scored");
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Retake" })[0]);
+
+    expect(await screen.findByText("Quiz page token-alpha")).toBeInTheDocument();
+    expect(studentDashboardApi.startQuiz).toHaveBeenCalledWith("token-1");
+  });
+
+  it("a rejected start stays on the dashboard with an error toast", async () => {
+    studentDashboardApi.startQuiz.mockRejectedValue(
+      new Error("You have used all attempts for this quiz"),
+    );
+    renderPage();
+    await screen.findByText("Todo Alpha");
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Start" })[0]);
+
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith(
+        "You have used all attempts for this quiz",
+      );
+    });
+    expect(screen.getByText("Todo Alpha")).toBeInTheDocument();
+    expect(screen.queryByText(/Quiz page/)).toBeNull();
+  });
+
+  it("disables Start and Retake while a start is pending", async () => {
+    studentDashboardApi.fetchDashboard.mockResolvedValue(
+      pageOf([
+        makeQuiz({
+          id: 41,
+          title: "Pending Start Quiz",
+          shareToken: "token-pending-start",
+        }),
+        makeQuiz({
+          id: 42,
+          title: "Pending Retake Quiz",
+          shareToken: "token-pending-retake",
+          attemptsUsed: 1,
+          maxAttempts: 2,
+          score: 80,
+          rawScore: 16,
+          maxPossibleScore: 20,
+        }),
+      ]),
+    );
+    studentDashboardApi.startQuiz.mockImplementation(() => new Promise(() => {}));
+    renderPage();
+    await screen.findByText("Pending Retake Quiz");
+
+    const startButton = screen.getByRole("button", { name: "Start" });
+    const retakeButton = screen.getByRole("button", { name: "Retake" });
+    expect(startButton).not.toBeDisabled();
+    expect(retakeButton).not.toBeDisabled();
+
+    fireEvent.click(startButton);
+
+    await waitFor(() => {
+      expect(startButton).toBeDisabled();
+      expect(retakeButton).toBeDisabled();
+    });
+    expect(studentDashboardApi.startQuiz).toHaveBeenCalledWith(
+      "token-pending-start",
+    );
+  });
+
+  it("Missed, Closed, and No-attempts-left cards expose no action button", async () => {
+    studentDashboardApi.fetchDashboard.mockResolvedValue(
+      pageOf([
+        makeQuiz({
+          id: 31,
+          title: "Missed No Button",
+          dueDate: past(1),
+          attemptsUsed: 0,
+        }),
+        makeQuiz({
+          id: 32,
+          title: "Closed No Button",
+          dueDate: past(1),
+          attemptsUsed: 1,
+          maxAttempts: 2,
+          score: 50,
+          rawScore: 10,
+          maxPossibleScore: 20,
+        }),
+        makeQuiz({
+          id: 33,
+          title: "Exhausted No Button",
+          dueDate: future(2),
+          attemptsUsed: 2,
+          maxAttempts: 2,
+          score: 90,
+          rawScore: 18,
+          maxPossibleScore: 20,
+        }),
+      ]),
+    );
+    renderPage();
+    await screen.findByText("Exhausted No Button");
+
+    // Tab label + card status label share the exact text.
+    expect(screen.getAllByText("Missed")).toHaveLength(2);
+    expect(screen.getByText("Closed")).toBeInTheDocument();
+    expect(screen.getByText("No attempts left")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retake" })).toBeNull();
   });
 });

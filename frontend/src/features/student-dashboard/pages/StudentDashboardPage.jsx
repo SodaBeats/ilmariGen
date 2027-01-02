@@ -9,6 +9,7 @@ import { Spinner } from "../../../components/ui/Spinner";
 import { StudentDashboardLayout } from "../components/StudentDashboardLayout";
 import { StudentQuizCard } from "../components/StudentQuizCard";
 import { useStudentDashboardQuizzes } from "../api/queries.js";
+import { useStartQuiz } from "../api/mutations.js";
 
 const TABS = [
   { id: "todo", label: "To do" },
@@ -32,6 +33,11 @@ export function StudentDashboardPage() {
     tab,
     page,
   });
+  const startQuiz = useStartQuiz();
+
+  // Cards hand back the whole quiz; the mutation POSTs its shareToken and
+  // owns the toast/invalidate/navigate follow-up.
+  const handleStart = (quiz) => startQuiz.mutate(quiz.shareToken);
 
   // Switching tabs resets to page 1 (the AdminUsersPage pattern).
   const handleTab = (nextTab) => {
@@ -101,7 +107,13 @@ export function StudentDashboardPage() {
         <>
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4 lg:gap-6">
             {quizzes.map((quiz) => (
-              <StudentQuizCard key={quiz.id} quiz={quiz} now={now} />
+              <StudentQuizCard
+                key={quiz.id}
+                quiz={quiz}
+                now={now}
+                onStart={handleStart}
+                starting={startQuiz.isPending}
+              />
             ))}
           </div>
 
